@@ -14,8 +14,8 @@ public sealed class FanControlEngine : IDisposable
 {
     private const uint EcDataPort = 0x62;
     private const uint EcCmdPort = 0x66;
-    private static readonly int[] CpuCurveTempsC = [45, 60, 72, 82, 90];
-    private static readonly int[] GpuCurveTempsC = [45, 58, 68, 77, 85];
+    private static readonly int[] CpuCurveTempsC = [55, 65, 74, 82, 90];
+    private static readonly int[] GpuCurveTempsC = [52, 62, 70, 78, 85];
 
     private readonly object _snapshotLock = new();
     private FanTelemetry _cachedSnapshot = new();
@@ -198,15 +198,18 @@ public sealed class FanControlEngine : IDisposable
         ReadDirectEcFanTelemetry(next, gpuTempC);
 
         // Closed-loop anti-hijack check: if Clevo EC internally reset PWM duty away from our active target, re-assert immediately!
+        // Note: Clevo EC firmware clamps its minimum spinning floor around 26% (~1700-1780 RPM) when commanded 18-26%; do not treat hardware floor clamping as drift.
         if (_weTookManualControl && !_emergencyActive && !_maxCoolActive)
         {
-            bool cpuDrifted = _lastAppliedCpuDutyPct > 0 && next.CpuFanDutyPercent > 0 && Math.Abs(next.CpuFanDutyPercent - _lastAppliedCpuDutyPct) >= 7;
-            bool gpuDrifted = _lastAppliedGpuDutyPct > 0 && next.GpuFanDutyPercent > 0 && Math.Abs(next.GpuFanDutyPercent - _lastAppliedGpuDutyPct) >= 7;
+            bool cpuAtFloor = _lastAppliedCpuDutyPct <= 26 && next.CpuFanDutyPercent <= 27;
+            bool gpuAtFloor = _lastAppliedGpuDutyPct <= 26 && next.GpuFanDutyPercent <= 27;
+            bool cpuDrifted = !cpuAtFloor && _lastAppliedCpuDutyPct > 0 && next.CpuFanDutyPercent > 0 && Math.Abs(next.CpuFanDutyPercent - _lastAppliedCpuDutyPct) >= 7;
+            bool gpuDrifted = !gpuAtFloor && _lastAppliedGpuDutyPct > 0 && next.GpuFanDutyPercent > 0 && Math.Abs(next.GpuFanDutyPercent - _lastAppliedGpuDutyPct) >= 7;
             if (cpuDrifted || gpuDrifted)
             {
                 ApplyIndependentEcFanDuties(_lastAppliedCpuDutyPct, _lastAppliedGpuDutyPct, forceWrite: true);
-                next.CpuFanDutyPercent = _lastAppliedCpuDutyPct;
-                next.GpuFanDutyPercent = _lastAppliedGpuDutyPct;
+                if (!cpuAtFloor) next.CpuFanDutyPercent = _lastAppliedCpuDutyPct;
+                if (!gpuAtFloor) next.GpuFanDutyPercent = _lastAppliedGpuDutyPct;
             }
         }
 
@@ -556,7 +559,7 @@ public sealed class FanControlEngine : IDisposable
 
     public static int EvaluateCurvePercent(double tempC, int[] curveTemps, int[] duties)
     {
-        if (duties is not { Length: >= 5 }) duties = [34, 48, 66, 84, 100];
+        if (duties is not { Length: >= 5 }) duties = [22, 34, 54, 76, 100];
         int lastIdx = curveTemps.Length - 1;
         if (tempC >= curveTemps[lastIdx]) return 100;
         if (tempC <= curveTemps[0]) return Math.Clamp(duties[0], 18, 100);

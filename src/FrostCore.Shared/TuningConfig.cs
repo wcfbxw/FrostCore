@@ -17,7 +17,7 @@ public sealed class FrostCoreConfig
     public bool StartMinimizedToTray { get; set; } = true;
 
     // CPU Settings
-    public double AcMinFreqGhz { get; set; } = 3.50;
+    public double AcMinFreqGhz { get; set; } = 1.20;
     public double AcMaxFreqGhz { get; set; } = 4.10;
     public int CpuVoltageOffsetMv { get; set; } = -75;
     public double CpuPl1Watts { get; set; } = 0; // 0 = Unlimited
@@ -34,11 +34,11 @@ public sealed class FrostCoreConfig
     public bool GpuTempLimitEnabled { get; set; } = false;
     public int GpuTargetTempC { get; set; } = 78;
 
-    // Fan Control: CPU Curve [45,60,72,82,90]°C, GPU Curve [45,58,68,77,85]°C, plus per-fan % offset
+    // Fan Control: CPU Curve [55,65,74,82,90]°C, GPU Curve [52,62,70,78,85]°C, plus per-fan % offset
     public string FanControlMode { get; set; } = "curve";
     public bool CustomFanCurveEnabled { get; set; } = true;
-    public int[] FanCurveDuties { get; set; } = [34, 48, 66, 84, 100];
-    public int[] GpuFanCurveDuties { get; set; } = [34, 50, 70, 88, 100];
+    public int[] FanCurveDuties { get; set; } = [22, 34, 54, 76, 100];
+    public int[] GpuFanCurveDuties { get; set; } = [22, 35, 56, 78, 100];
     public int CpuFanOffsetPercent { get; set; } = 0;
     public int GpuFanOffsetPercent { get; set; } = 0;
     public int ManualCpuFanPercent { get; set; } = 34;

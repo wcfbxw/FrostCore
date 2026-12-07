@@ -683,7 +683,7 @@ public partial class MainWindow : Window
                     bool keepTray = _config.StartMinimizedToTray;
                     _config.ActiveMode = PerformanceMode.Frost;
                     _config.PollingIntervalMs = 600;
-                    _config.AcMinFreqGhz = 3.50;
+                    _config.AcMinFreqGhz = 1.20;
                     _config.AcMaxFreqGhz = 4.10;
                     _config.GpuCoreOffsetEnabled = false;
                     _config.GpuMemOffsetEnabled = false;
@@ -697,8 +697,8 @@ public partial class MainWindow : Window
                     _config.CustomFanCurveEnabled = true;
                     _config.CpuFanOffsetPercent = 0;
                     _config.GpuFanOffsetPercent = 0;
-                    _config.FanCurveDuties = [34, 48, 66, 84, 100];
-                    _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
+                    _config.FanCurveDuties = [22, 34, 54, 76, 100];
+                    _config.GpuFanCurveDuties = [22, 35, 56, 78, 100];
                     _config.AutoStartWithWindows = keepAutoStart;
                     _config.StartMinimizedToTray = keepTray;
                     ConfigStore.Save(_config);
@@ -763,10 +763,10 @@ public partial class MainWindow : Window
                 _config.AcMaxFreqGhz = Math.Min(3.40, maxTurbo);
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
-                _config.FanCurveDuties = [24, 34, 48, 68, 100];
-                _config.GpuFanCurveDuties = [24, 36, 52, 72, 100];
+                _config.FanCurveDuties = [20, 30, 46, 68, 100];
+                _config.GpuFanCurveDuties = [20, 30, 48, 70, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 150);
-                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 静音风道曲线（偏移已归零）");
+                SendToast(true, "已切换至【静音模式】：待机低转静音平台 (~1700 RPM) + CPU 0.80~3.40 GHz");
                 break;
 
             case "apex":
@@ -775,22 +775,22 @@ public partial class MainWindow : Window
                 _config.AcMaxFreqGhz = maxTurbo;
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
-                _config.FanCurveDuties = [50, 68, 86, 96, 100];
-                _config.GpuFanCurveDuties = [52, 72, 88, 96, 100];
+                _config.FanCurveDuties = [36, 54, 74, 90, 100];
+                _config.GpuFanCurveDuties = [36, 56, 76, 92, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 0);
-                SendToast(true, "已切换至【极速模式】：全核满睿频 + 激进风道曲线（偏移已归零）");
+                SendToast(true, "已切换至【极速模式】：全核满睿频 + 强效散热曲线");
                 break;
 
             default:
                 _config.ActiveMode = PerformanceMode.Frost;
-                _config.AcMinFreqGhz = Math.Min(3.50, maxTurbo);
+                _config.AcMinFreqGhz = 1.20;
                 _config.AcMaxFreqGhz = Math.Min(4.10, maxTurbo);
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
-                _config.FanCurveDuties = [34, 48, 66, 84, 100];
-                _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
-                PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 51);
-                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 均衡风道曲线（偏移已归零）");
+                _config.FanCurveDuties = [22, 34, 54, 76, 100];
+                _config.GpuFanCurveDuties = [22, 35, 56, 78, 100];
+                PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 64);
+                SendToast(true, "已切换至【冰核均衡】：待机静音 (~1750 RPM) + 按需睿频 1.20~4.10 GHz");
                 break;
         }
 
