@@ -392,6 +392,22 @@ public static class HardwareWorkerServer
                     return JsonSerializer.Serialize(new { ok = true, message = "背光配置已提交至 EC 队列" });
                 }
 
+                case "setAutoStart":
+                {
+                    bool en = req?["enabled"]?.GetValue<bool>() ?? false;
+                    string exePath = req?["exePath"]?.GetValue<string>() ?? (Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "FrostCore.exe"));
+                    string userId = req?["userId"]?.GetValue<string>() ?? "";
+                    var (ok, message) = AutoStartManager.SetEnabled(en, exePath, userId);
+                    bool registered = AutoStartManager.IsRegistered();
+                    return JsonSerializer.Serialize(new { ok, registered, message });
+                }
+
+                case "queryAutoStart":
+                {
+                    bool registered = AutoStartManager.IsRegistered();
+                    return JsonSerializer.Serialize(new { ok = true, registered });
+                }
+
                 case "shutdown":
                 {
                     _ = Task.Run(() =>

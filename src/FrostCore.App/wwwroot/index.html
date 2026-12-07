@@ -87,7 +87,7 @@
       background: transparent;
       border: none;
       color: var(--ink-low);
-      padding: 6px 12px;
+      padding: 6px 10px;
       border-radius: 7px;
       font-size: 12px;
       font-weight: 600;
@@ -317,6 +317,7 @@
         <button class="ws-tab" id="tab-gpu" onclick="setTab('gpu')"><span class="mono idx">03</span>显卡与曲线</button>
         <button class="ws-tab" id="tab-thermal" onclick="setTab('thermal')"><span class="mono idx">04</span>风道温控</button>
         <button class="ws-tab" id="tab-matrix" onclick="setTab('matrix')"><span class="mono idx">05</span>背光矩阵</button>
+        <button class="ws-tab" id="tab-settings" onclick="setTab('settings')"><span class="mono idx">06</span>系统设置</button>
       </nav>
 
       <div class="top-actions">
@@ -864,6 +865,87 @@
         </div>
       </section>
 
+      <!-- 06: SYSTEM STARTUP & GUARDIAN SETTINGS -->
+      <section id="view-settings" class="stack hidden">
+        <div class="grid-2">
+
+          <!-- Left: Boot Auto-Start & Anti-Brick Guard -->
+          <div class="panel stack" style="gap:15px">
+            <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px">
+              <div>
+                <div class="micro">WINDOWS LOGON &amp; GUARDIAN DAEMON</div>
+                <div style="font-size:15px;font-weight:700;margin-top:2px">开机自启动与后台驻留策略</div>
+              </div>
+              <span id="set-task-badge" class="mono" style="font-size:11px;padding:3px 9px;border-radius:5px;background:rgba(255,255,255,0.05);color:var(--ink-mid)">未注册</span>
+            </div>
+
+            <div class="well row-between" style="padding:13px 14px">
+              <div style="padding-right:12px">
+                <div style="font-size:13px;font-weight:700;color:#fff">开机自动启动 FrostCore 冰核</div>
+                <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">通过 Windows 任务计划注册双通道免 UAC 自启（开机零弹窗直连 Ring-0 风扇与硬件守护，插电与电池开机均生效）</div>
+              </div>
+              <div id="tog-autostart" class="hw-toggle" onclick="toggleWinAutoStart()"></div>
+            </div>
+
+            <div class="well row-between" style="padding:13px 14px">
+              <div style="padding-right:12px">
+                <div style="font-size:13px;font-weight:700;color:#fff">自启时静默驻留到系统托盘</div>
+                <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">开机自动缩入右下角托盘 FC 图标后台守护，不弹窗打扰桌面；单击托盘图标即可秒开主界面</div>
+              </div>
+              <div id="tog-starttray" class="hw-toggle on" onclick="toggleStartMinimized()"></div>
+            </div>
+
+            <div class="well row-between" style="padding:13px 14px">
+              <div style="padding-right:12px">
+                <div style="font-size:13px;font-weight:700;color:#fff">启动时自动恢复全套硬件调校与风道</div>
+                <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">开机自动应用保存的 CPU 频率/电压、显卡功耗墙及风扇控制模式，受 60 秒 boot.lock 蓝屏防砖熔断器保护</div>
+              </div>
+              <div id="tog-autoboot-set" class="hw-toggle" onclick="toggleAutoBoot()"></div>
+            </div>
+          </div>
+
+          <!-- Right: Polling Engine, Safety Laws & Maintenance -->
+          <div class="panel stack" style="justify-content:space-between;gap:15px">
+            <div class="stack" style="gap:15px">
+              <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px">
+                <div>
+                  <div class="micro">TELEMETRY CADENCE &amp; SAFETY</div>
+                  <div style="font-size:15px;font-weight:700;margin-top:2px">遥测采样频率与配置维护</div>
+                </div>
+                <span class="mono" style="font-size:11px;color:var(--cryo)">EC 闭环固定 500ms</span>
+              </div>
+
+              <div class="well stack" style="padding:13px 14px;gap:10px">
+                <div class="row-between">
+                  <span style="font-size:12.5px;font-weight:600;color:#fff">主界面仪表刷新周期</span>
+                  <span id="set-poll-lbl" class="mono" style="font-size:12px;color:var(--cryo)">600 ms</span>
+                </div>
+                <div class="prof-group" style="display:grid;grid-template-columns:repeat(4,1fr)">
+                  <button class="prof-btn" id="poll-400" onclick="changePollingMs(400)">极速 400ms</button>
+                  <button class="prof-btn active" id="poll-600" onclick="changePollingMs(600)">推荐 600ms</button>
+                  <button class="prof-btn" id="poll-1000" onclick="changePollingMs(1000)">标准 1.0s</button>
+                  <button class="prof-btn" id="poll-2000" onclick="changePollingMs(2000)">低耗 2.0s</button>
+                </div>
+                <div style="font-size:11.5px;color:var(--ink-low)">隐藏至系统托盘时自动降频至 2.5s 极低占用模式；后台 Ring-0 风道温控始终保持 500ms 瞬态守护。</div>
+              </div>
+
+              <div class="well mono stack" style="padding:13px 14px;gap:7px;font-size:11.5px">
+                <div class="row-between"><span style="color:var(--ink-low)">硬件守护权限</span><span id="set-elev-txt" style="color:var(--mint)">Ring-0 已激活</span></div>
+                <div class="row-between"><span style="color:var(--ink-low)">60秒防砖熔断器</span><span id="set-guard-txt" style="color:var(--mint)">BOOT.LOCK ARMED</span></div>
+                <div class="row-between"><span style="color:var(--ink-low)">硬件安全铁律</span><span style="color:var(--cryo)">≥90°C/85°C 满速 · 退出归还 EC</span></div>
+                <div class="row-between" style="gap:12px"><span style="color:var(--ink-low);flex-shrink:0">本地配置路径</span><span id="set-cfg-path" style="color:var(--ink-mid);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">--</span></div>
+              </div>
+            </div>
+
+            <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;gap:10px;flex-wrap:wrap">
+              <button class="btn-ghost" onclick="postCmd({cmd:'openConfigDir'})">打开本地配置目录</button>
+              <button class="btn-ghost" onclick="postCmd({cmd:'resetSafeDefaults'})">恢复安全均衡默认</button>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
     </main>
 
     <!-- ==================== PERSISTENT STATUS FOOTER ==================== -->
@@ -911,7 +993,7 @@
     });
 
     function setTab(name) {
-      ['telemetry','cpu','gpu','thermal','matrix'].forEach(t => {
+      ['telemetry','cpu','gpu','thermal','matrix','settings'].forEach(t => {
         document.getElementById('view-' + t).classList.toggle('hidden', t !== name);
         document.getElementById('tab-' + t).classList.toggle('active', t === name);
       });
@@ -940,12 +1022,12 @@
           return;
         }
         if (msg.type === 'telemetry') {
-          renderLiveTelemetry(msg.snapshot, msg.config, msg.pulseRunning, msg.pulseStatus);
+          renderLiveTelemetry(msg.snapshot, msg.config, msg.pulseRunning, msg.pulseStatus, msg.configPath);
         }
       });
     }
 
-    function renderLiveTelemetry(s, cfg, pulseRunning, pulseStatus) {
+    function renderLiveTelemetry(s, cfg, pulseRunning, pulseStatus, configPath) {
       liveCpuTemp = s.cpu.packageTempC || 0;
       liveGpuTemp = s.gpu.tempC || 0;
       maxTurboGhz = s.cpu.maxTurboGhz || 4.50;
@@ -1123,6 +1205,31 @@
       } else if (dragFanIdx < 0 && cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) {
         fanPts = cfg.fanCurveDuties.slice();
       }
+
+      // Live sync System Settings (Tab 06 & Tab 02 boot switches)
+      const autoStartOn = !!cfg.autoStartWithWindows;
+      const startMinOn = cfg.startMinimizedToTray !== false;
+      const autoApplyOn = !!cfg.autoApplyOnBoot;
+      document.getElementById('tog-autostart').classList.toggle('on', autoStartOn);
+      document.getElementById('tog-starttray').classList.toggle('on', startMinOn);
+      document.getElementById('tog-autoboot').classList.toggle('on', autoApplyOn);
+      document.getElementById('tog-autoboot-set').classList.toggle('on', autoApplyOn);
+
+      const badge = document.getElementById('set-task-badge');
+      badge.textContent = autoStartOn ? 'TASK REGISTERED · 免弹窗已激活' : '未开启自启';
+      badge.style.color = autoStartOn ? '#32d74b' : '#9aa3b5';
+      badge.style.background = autoStartOn ? 'rgba(50,215,75,0.12)' : 'rgba(255,255,255,0.05)';
+
+      const pollMs = cfg.pollingIntervalMs || 600;
+      document.getElementById('set-poll-lbl').textContent = `${pollMs} ms`;
+      [400, 600, 1000, 2000].forEach(ms => {
+        const b = document.getElementById('poll-' + ms);
+        if (b) b.classList.toggle('active', ms === pollMs);
+      });
+      document.getElementById('set-elev-txt').textContent = s.isElevated ? 'Ring-0 守护已连接' : '标准受限模式';
+      document.getElementById('set-elev-txt').style.color = s.isElevated ? '#32d74b' : '#ffb020';
+      document.getElementById('set-guard-txt').textContent = s.health.crashGuardTrippedLastBoot ? '上次异常已自动熔断保护' : 'BOOT.LOCK 正常就绪';
+      if (configPath) document.getElementById('set-cfg-path').textContent = configPath;
 
       if (kbMode === 'thermal') {
         updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
@@ -1326,7 +1433,32 @@
       const el = document.getElementById('tog-autoboot');
       const next = !el.classList.contains('on');
       el.classList.toggle('on', next);
+      const el2 = document.getElementById('tog-autoboot-set');
+      if (el2) el2.classList.toggle('on', next);
       postCmd({ cmd: 'setAutoBoot', enabled: next });
+    }
+
+    function toggleWinAutoStart() {
+      const el = document.getElementById('tog-autostart');
+      const next = !el.classList.contains('on');
+      el.classList.toggle('on', next);
+      postCmd({ cmd: 'setAutoStart', enabled: next });
+    }
+
+    function toggleStartMinimized() {
+      const el = document.getElementById('tog-starttray');
+      const next = !el.classList.contains('on');
+      el.classList.toggle('on', next);
+      postCmd({ cmd: 'setStartMinimized', enabled: next });
+    }
+
+    function changePollingMs(ms) {
+      [400, 600, 1000, 2000].forEach(v => {
+        const b = document.getElementById('poll-' + v);
+        if (b) b.classList.toggle('active', v === ms);
+      });
+      document.getElementById('set-poll-lbl').textContent = `${ms} ms`;
+      postCmd({ cmd: 'setPollingInterval', ms });
     }
 
     // GPU Page UI Sync & V/F Curve

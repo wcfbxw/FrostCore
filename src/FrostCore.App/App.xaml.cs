@@ -54,7 +54,8 @@ public partial class App : System.Windows.Application
         }
 
         base.OnStartup(e);
-        var win = new MainWindow();
+        bool isAutoStart = e.Args.Any(a => string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase));
+        var win = new MainWindow(isAutoStart);
         MainWindow = win;
         win.Show();
     }

@@ -52,14 +52,23 @@ public partial class MainWindow : Window
     private bool _exitingCleanly;
     private bool _trayHintShown;
     private bool _localFallbackInitialized;
+    private bool _startSilentlyInTray;
     private int _tickCounter;
     private DateTime _lastWorkerReconnectUtc = DateTime.MinValue;
 
-    public MainWindow()
+    public MainWindow(bool isAutoStartLaunch = false)
     {
         InitializeComponent();
 
         _config = ConfigStore.Load();
+        if (isAutoStartLaunch && _config.StartMinimizedToTray)
+        {
+            _startSilentlyInTray = true;
+            Opacity = 0;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+        }
+
         _timer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 400, 2000))
@@ -145,8 +154,18 @@ public partial class MainWindow : Window
             bool workerOk = await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
             System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] HardwareWorker connected={workerOk}\r\n");
 
-            if (!workerOk)
+            if (workerOk)
             {
+                JsonNode? asNode = await _worker.SendAsync(new { op = "queryAutoStart" });
+                if (asNode?["registered"] is JsonNode regVal)
+                {
+                    _config.AutoStartWithWindows = regVal.GetValue<bool>();
+                    ConfigStore.Save(_config);
+                }
+            }
+            else
+            {
+                _config.AutoStartWithWindows = AutoStartManager.IsRegistered();
                 await EnsureLocalFallbackInitializedAsync();
             }
 
@@ -164,9 +183,34 @@ public partial class MainWindow : Window
                 await DispatchCpuApplyAsync(
                     _config.AcMinFreqGhz, _config.AcMaxFreqGhz,
                     _config.CpuVoltageOffsetMv, _config.CpuPl1Watts, _config.CpuPl2Watts);
+
+                if (_worker.IsConnected)
+                {
+                    if (_config.GpuTargetPowerWatts > 0)
+                    {
+                        await _worker.SendAsync(new { op = "applyGpu", powerW = _config.GpuTargetPowerWatts, tempC = _config.GpuTargetTempC });
+                    }
+                    if (string.Equals(_config.FanControlMode, "manual", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await _worker.SendAsync(new { op = "applyManualFan", cpuPct = _config.ManualCpuFanPercent, gpuPct = _config.ManualGpuFanPercent });
+                    }
+                    else
+                    {
+                        bool curveEn = !string.Equals(_config.FanControlMode, "auto", StringComparison.OrdinalIgnoreCase) && _config.CustomFanCurveEnabled;
+                        await _worker.SendAsync(new { op = "applyFanCurve", enabled = curveEn, duties = _config.FanCurveDuties });
+                    }
+                }
             }
 
             _timer.Start();
+
+            if (_startSilentlyInTray)
+            {
+                _startSilentlyInTray = false;
+                Hide();
+                Opacity = 1.0;
+                _timer.Interval = TimeSpan.FromMilliseconds(2500);
+            }
         }
         catch (Exception ex)
         {
@@ -231,6 +275,7 @@ public partial class MainWindow : Window
                     type = "telemetry",
                     snapshot = snap,
                     config = _config,
+                    configPath = ConfigStore.ConfigPath,
                     pulseRunning,
                     pulseStatus
                 });
@@ -421,8 +466,94 @@ public partial class MainWindow : Window
                     _config.AutoApplyOnBoot = msg?["enabled"]?.GetValue<bool>() ?? false;
                     ConfigStore.Save(_config);
                     SendToast(true, _config.AutoApplyOnBoot
-                        ? "已开启启动自动应用 (受 60 秒 boot.lock 崩溃熔断器保护)"
-                        : "已关闭启动自动应用");
+                        ? "已开启启动自动应用全套调校 (受 60 秒 boot.lock 崩溃熔断器保护)"
+                        : "已关闭启动自动应用调校");
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "setAutoStart":
+                {
+                    bool wantEnable = msg?["enabled"]?.GetValue<bool>() ?? false;
+                    if (!_worker.IsConnected)
+                    {
+                        await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
+                    }
+
+                    if (_worker.IsConnected)
+                    {
+                        string exePath = Environment.ProcessPath ?? System.IO.Path.Combine(AppContext.BaseDirectory, "FrostCore.exe");
+                        string userId = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+                        JsonNode? r = await _worker.SendAsync(new { op = "setAutoStart", enabled = wantEnable, exePath, userId }, timeoutMs: 6000);
+                        bool ok = r?["ok"]?.GetValue<bool>() ?? false;
+                        bool reg = r?["registered"]?.GetValue<bool>() ?? AutoStartManager.IsRegistered();
+                        _config.AutoStartWithWindows = reg;
+                        ConfigStore.Save(_config);
+                        SendToast(ok, r?["message"]?.GetValue<string>() ?? (reg ? "已开启开机自启动" : "已关闭开机自启动"));
+                    }
+                    else
+                    {
+                        SendToast(false, "配置免 UAC 开机自启任务计划需要允许管理员权限");
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "setStartMinimized":
+                {
+                    _config.StartMinimizedToTray = msg?["enabled"]?.GetValue<bool>() ?? true;
+                    ConfigStore.Save(_config);
+                    SendToast(true, _config.StartMinimizedToTray
+                        ? "已设置：开机自启时自动静默驻留系统托盘"
+                        : "已设置：开机自启时直接展开主控窗口");
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "setPollingInterval":
+                {
+                    int ms = Math.Clamp(msg?["ms"]?.GetValue<int>() ?? 600, 400, 3000);
+                    _config.PollingIntervalMs = ms;
+                    ConfigStore.Save(_config);
+                    _timer.Interval = TimeSpan.FromMilliseconds(ms);
+                    SendToast(true, $"前端遥测刷新周期已切换为 {ms} ms");
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "openConfigDir":
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = ConfigStore.DataDirectory,
+                        UseShellExecute = true
+                    });
+                    SendToast(true, $"已打开配置目录: {ConfigStore.DataDirectory}");
+                    break;
+                }
+
+                case "resetSafeDefaults":
+                {
+                    bool keepAutoStart = _config.AutoStartWithWindows;
+                    bool keepTray = _config.StartMinimizedToTray;
+                    _config.ActiveMode = PerformanceMode.Frost;
+                    _config.PollingIntervalMs = 600;
+                    _config.AcMinFreqGhz = 3.50;
+                    _config.AcMaxFreqGhz = 4.10;
+                    _config.GpuTargetPowerWatts = 0;
+                    _config.GpuTargetTempC = 78;
+                    _config.FanControlMode = "curve";
+                    _config.CustomFanCurveEnabled = true;
+                    _config.FanCurveDuties = [34, 48, 66, 84, 100];
+                    _config.AutoStartWithWindows = keepAutoStart;
+                    _config.StartMinimizedToTray = keepTray;
+                    ConfigStore.Save(_config);
+                    _timer.Interval = TimeSpan.FromMilliseconds(600);
+                    await ApplyPresetModeAsync("frost");
+                    if (_worker.IsConnected)
+                        await _worker.SendAsync(new { op = "applyGpu", powerW = 0, tempC = 78 });
+                    SendToast(true, "已恢复冰核安全均衡默认参数");
+                    await PushTickAsync();
                     break;
                 }
             }
@@ -549,6 +680,7 @@ public partial class MainWindow : Window
 
     private async void RestoreFromSystemTray()
     {
+        Opacity = 1.0;
         ShowInTaskbar = true;
         Show();
         if (WindowState == WindowState.Minimized)

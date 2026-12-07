@@ -13,6 +13,8 @@ public sealed class FrostCoreConfig
 {
     public PerformanceMode ActiveMode { get; set; } = PerformanceMode.Frost;
     public int PollingIntervalMs { get; set; } = 600;
+    public bool AutoStartWithWindows { get; set; } = false;
+    public bool StartMinimizedToTray { get; set; } = true;
 
     // CPU Settings
     public double AcMinFreqGhz { get; set; } = 3.50;
