@@ -39,6 +39,7 @@ public static class HardwareWorkerServer
         public double LatestCpuTempC = 50.0;
         public double LatestGpuTempC = 45.0;
         public bool LatestOnAcPower = true;
+        public DateTime LastCaptureUtc = DateTime.MinValue;
         public int EcPollInFlight;
     }
 
@@ -76,6 +77,7 @@ public static class HardwareWorkerServer
                     state.LatestCpuTempC = initSnap.Cpu.PackageTempC;
                     state.LatestGpuTempC = initSnap.Gpu.TempC;
                     state.LatestOnAcPower = initSnap.OnAcPower;
+                    state.LastCaptureUtc = DateTime.UtcNow;
                 }
                 // Perform up to 2 quick verified polls if first hit contention so Tick #1 already has non-zero RPMs
                 fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
@@ -114,7 +116,7 @@ public static class HardwareWorkerServer
                 {
                     await Task.Delay(500, cts.Token).ConfigureAwait(false);
                     if (hwReady)
-                        _ = TriggerSingleFlightEcPoll(state, fans, lighting);
+                        _ = TriggerSingleFlightEcPoll(state, hardware, fans, lighting);
                 }
                 catch (OperationCanceledException)
                 {
@@ -175,6 +177,7 @@ public static class HardwareWorkerServer
 
     private static Task TriggerSingleFlightEcPoll(
         WorkerSharedState state,
+        HardwareTelemetryService hardware,
         FanControlEngine fans,
         KeyboardLightingService lighting)
     {
@@ -190,6 +193,14 @@ public static class HardwareWorkerServer
                 bool onAc;
                 lock (state.Sync)
                 {
+                    if ((DateTime.UtcNow - state.LastCaptureUtc).TotalMilliseconds >= 950)
+                    {
+                        TelemetrySnapshot bgSnap = hardware.CaptureSnapshot(state.Config);
+                        state.LatestCpuTempC = bgSnap.Cpu.PackageTempC;
+                        state.LatestGpuTempC = bgSnap.Gpu.TempC;
+                        state.LatestOnAcPower = bgSnap.OnAcPower;
+                        state.LastCaptureUtc = DateTime.UtcNow;
+                    }
                     cfgSnap = state.Config;
                     cpuT = state.LatestCpuTempC;
                     gpuT = state.LatestGpuTempC;
@@ -271,6 +282,7 @@ public static class HardwareWorkerServer
                         state.LatestCpuTempC = snap.Cpu.PackageTempC;
                         state.LatestGpuTempC = snap.Gpu.TempC;
                         state.LatestOnAcPower = snap.OnAcPower;
+                        state.LastCaptureUtc = DateTime.UtcNow;
                     }
 
                     // Non-blocking lock-free-style copy of latest EC fan telemetry!
