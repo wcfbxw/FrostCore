@@ -58,10 +58,10 @@
     .drag-region {
       display: flex;
       align-items: center;
-      gap: 11px;
+      gap: 10px;
       cursor: move;
       flex: 1;
-      min-width: 170px;
+      min-width: 120px;
     }
     .brand-mark {
       width: 30px; height: 30px;
@@ -71,8 +71,8 @@
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
     }
-    .brand-title { font-weight: 700; font-size: 13px; letter-spacing: 0.04em; color: #fff; }
-    .brand-sub { font-size: 11px; color: var(--ink-low); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+    .brand-title { font-weight: 700; font-size: 13px; letter-spacing: 0.04em; color: #fff; white-space: nowrap; }
+    .brand-sub { font-size: 11px; color: var(--ink-low); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 165px; }
 
     /* Workspace Tabs */
     .ws-dock {
@@ -81,20 +81,23 @@
       border-radius: 10px;
       padding: 3px;
       display: flex;
-      gap: 3px;
+      gap: 2px;
+      flex-shrink: 0;
     }
     .ws-tab {
       background: transparent;
       border: none;
       color: var(--ink-low);
-      padding: 6px 10px;
+      padding: 6px 9px;
       border-radius: 7px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      white-space: nowrap;
+      flex-shrink: 0;
       transition: all 0.16s ease;
       font-family: inherit;
     }
@@ -125,6 +128,8 @@
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
       font-family: inherit;
       transition: all 0.16s ease;
     }
@@ -133,6 +138,11 @@
       background: var(--cryo);
       color: #05080c;
       box-shadow: 0 0 14px rgba(124, 231, 255, 0.28);
+    }
+    .prof-btn.active-mint {
+      background: var(--mint);
+      color: #05080c;
+      box-shadow: 0 0 14px rgba(50, 215, 75, 0.28);
     }
 
     .jet-btn {
@@ -147,6 +157,8 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
       font-family: inherit;
       transition: border-color 0.18s ease, color 0.18s ease;
     }
@@ -735,64 +747,55 @@
           </div>
         </div>
 
-        <!-- Direct Independent CPU / GPU Manual Speed Fader Bar -->
-        <div class="panel stack" style="padding:13px 16px;gap:10px">
-          <div class="row-between" style="flex-wrap:wrap;gap:8px">
-            <div style="display:flex;align-items:center;gap:10px">
-              <span class="micro">DIRECT TURBINE OVERRIDE</span>
-              <span id="man-status-tag" class="mono" style="font-size:11px;padding:2px 8px;border-radius:4px;background:rgba(124,231,255,0.09);color:var(--cryo)">自动跟随归位中 · 拖动滑块即刻切入手动定速</span>
-            </div>
-            <button id="btn-man-release" class="btn-ghost hidden" style="padding:4px 10px;font-size:11.5px;color:var(--cryo);border-color:rgba(124,231,255,0.4)" onclick="releaseManualToCurve()">解除手动并自动归位</button>
-          </div>
-          <div class="grid-2" style="gap:18px;align-items:center">
-            <div>
-              <div class="row-between" style="font-size:12px;margin-bottom:6px">
-                <span style="color:var(--ink-mid)">CPU 风扇转速推子</span>
-                <span id="man-cpu-lbl" class="mono" style="color:var(--cryo);font-weight:700">跟随 · --%</span>
+        <!-- Minimalist CPU & GPU Speed Offset Selector -->
+        <div class="panel" style="padding:10px 16px">
+          <div class="grid-2" style="gap:16px;align-items:center">
+            <div class="row-between" style="gap:10px">
+              <span style="font-size:12px;font-weight:600;color:var(--ink-mid);white-space:nowrap">CPU 偏移</span>
+              <div id="off-cpu-group" class="prof-group" style="flex:1;display:grid;grid-template-columns:repeat(7,1fr)">
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',-15)">-15%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',-10)">-10%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',-5)">-5%</button>
+                <button class="prof-btn mono active" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',0)">0%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',5)">+5%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',10)">+10%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('cpu',15)">+15%</button>
               </div>
-              <input id="in-man-cpu" type="range" min="20" max="100" step="2" value="34" oninput="onManualFanSlide()" class="fader" />
             </div>
-            <div>
-              <div class="row-between" style="font-size:12px;margin-bottom:6px">
-                <span style="color:var(--ink-mid)">GPU 风扇转速推子</span>
-                <span id="man-gpu-lbl" class="mono" style="color:var(--mint);font-weight:700">跟随 · --%</span>
+            <div class="row-between" style="gap:10px">
+              <span style="font-size:12px;font-weight:600;color:var(--ink-mid);white-space:nowrap">GPU 偏移</span>
+              <div id="off-gpu-group" class="prof-group" style="flex:1;display:grid;grid-template-columns:repeat(7,1fr)">
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',-15)">-15%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',-10)">-10%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',-5)">-5%</button>
+                <button class="prof-btn mono active-mint" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',0)">0%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',5)">+5%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',10)">+10%</button>
+                <button class="prof-btn mono" style="padding:4px 0;font-size:11.5px" onclick="selectFanOffset('gpu',15)">+15%</button>
               </div>
-              <input id="in-man-gpu" type="range" min="20" max="100" step="2" value="34" oninput="onManualFanSlide()" class="fader" />
             </div>
           </div>
         </div>
 
-        <div class="panel stack">
-          <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px;flex-wrap:wrap;gap:10px">
-            <div>
-              <div class="micro" id="fan-fw-hdr">EC FAN CONTROLLER</div>
-              <div style="display:flex;align-items:center;gap:14px;margin-top:3px;flex-wrap:wrap">
-                <span style="font-size:15px;font-weight:700">CPU &amp; GPU 双独立前馈温控曲线</span>
-                <span class="mono" style="font-size:11.5px;color:var(--cryo)">━ CPU 曲线 (90°C满速)</span>
-                <span class="mono" style="font-size:11.5px;color:var(--mint)">━ GPU 曲线 (85°C满速)</span>
-              </div>
+        <div class="panel stack" style="gap:11px">
+          <div class="row-between">
+            <div style="display:flex;align-items:center;gap:12px">
+              <span style="font-size:14.5px;font-weight:700">温控曲线</span>
+              <span id="fan-fw-hdr" class="mono hidden"></span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <div class="prof-group">
-                <button class="prof-btn active" id="ced-both" onclick="setCurveEditTarget('both')">双线联动</button>
-                <button class="prof-btn" id="ced-cpu" onclick="setCurveEditTarget('cpu')">只调 CPU</button>
-                <button class="prof-btn" id="ced-gpu" onclick="setCurveEditTarget('gpu')">只调 GPU</button>
-              </div>
-              <button class="btn-ghost" onclick="setDualFanPreset([24,34,48,68,100],[24,36,52,72,100])">静音</button>
-              <button class="btn-ghost" onclick="setDualFanPreset([34,48,66,84,100],[34,50,70,88,100])">均衡</button>
-              <button class="btn-ghost" onclick="setDualFanPreset([50,68,86,96,100],[52,72,88,96,100])">激进</button>
-              <button class="btn-ghost" onclick="submitFanCurve(false)">EC 自动</button>
-              <button class="btn-primary" onclick="submitFanCurve(true)">激活双曲线</button>
+            <div class="prof-group">
+              <button class="prof-btn active" id="ced-cpu" onclick="setCurveEditTarget('cpu')">CPU</button>
+              <button class="prof-btn" id="ced-gpu" onclick="setCurveEditTarget('gpu')">GPU</button>
             </div>
           </div>
 
           <div class="well" style="padding:8px">
-            <canvas id="splineFanCanvas" height="214" style="width:100%;display:block;cursor:ns-resize"></canvas>
+            <canvas id="splineFanCanvas" height="236" style="width:100%;display:block;cursor:ns-resize"></canvas>
           </div>
 
-          <div class="row-between mono" style="font-size:11.5px;color:var(--ink-low)">
-            <span>青色锚点=CPU 风扇 (45~90°C)，绿色锚点=GPU 风扇 (45~85°C)；按住任意锚点拖动实时变速</span>
-            <span style="color:var(--crimson)">≥90°C CPU / ≥85°C GPU 强制 100% 保护 ｜ 退出归还 EC</span>
+          <div class="row-between mono" style="font-size:11px;color:var(--ink-low)">
+            <span>选择右上角 CPU / GPU 后拖动对应锚点调速</span>
+            <span>≥90°C CPU / ≥85°C GPU 强制满速保护</span>
           </div>
         </div>
       </section>
@@ -992,9 +995,11 @@
     let gpuFanPts = [34, 50, 70, 88, 100];
     const fanT = [45, 60, 72, 82, 90];
     const gpuFanT = [45, 58, 68, 77, 85];
-    let curveEditTarget = 'both'; // 'both' | 'cpu' | 'gpu'
+    const offsetChoices = [-15, -10, -5, 0, 5, 10, 15];
+    let cpuFanOffset = 0;
+    let gpuFanOffset = 0;
+    let curveEditTarget = 'cpu'; // strictly 'cpu' | 'gpu'
     let dragFanIdx = -1;
-    let dragFanWhich = 'both';
     let manualHoldUntilMs = 0;
     let sweetCurve = false;
     let kbMode = 'thermal';
@@ -1222,37 +1227,10 @@
         if (cfg.gpuFanCurveDuties && cfg.gpuFanCurveDuties.length === 5) gpuFanPts = cfg.gpuFanCurveDuties.slice();
       }
 
-      // Auto-snap manual sliders back to live real-time duty whenever NOT in manual mode!
-      const isManualMode = (cfg.fanControlMode === 'manual') && !s.fans.maxCoolActive && !s.fans.emergencyOverrideActive;
-      const manTag = document.getElementById('man-status-tag');
-      const relBtn = document.getElementById('btn-man-release');
-      relBtn.classList.toggle('hidden', !isManualMode);
-
-      if (isManualMode) {
-        manTag.textContent = '手动定速锁定中 · 切换顶部模式或点击右侧按钮即可解除归位';
-        manTag.style.color = '#ffb020';
-        manTag.style.background = 'rgba(255,176,32,0.12)';
-        if (Date.now() > manualHoldUntilMs) {
-          const mc = cfg.manualCpuFanPercent || cDuty || 50;
-          const mg = cfg.manualGpuFanPercent || gDuty || 50;
-          document.getElementById('in-man-cpu').value = mc;
-          document.getElementById('in-man-gpu').value = mg;
-          document.getElementById('man-cpu-lbl').textContent = `锁定 · ${mc}%`;
-          document.getElementById('man-gpu-lbl').textContent = `锁定 · ${mg}%`;
-        }
-      } else {
-        manTag.textContent = '自动跟随归位中 · 拖动滑块可临时切入手动定速';
-        manTag.style.color = '#7ce7ff';
-        manTag.style.background = 'rgba(124,231,255,0.09)';
-        if (Date.now() > manualHoldUntilMs) {
-          const snapCpu = Math.max(20, Math.min(100, cDuty || 20));
-          const snapGpu = Math.max(20, Math.min(100, gDuty || 20));
-          document.getElementById('in-man-cpu').value = snapCpu;
-          document.getElementById('in-man-gpu').value = snapGpu;
-          document.getElementById('man-cpu-lbl').textContent = `跟随 · ${cDuty}%`;
-          document.getElementById('man-gpu-lbl').textContent = `跟随 · ${gDuty}%`;
-        }
-      }
+      // Sync CPU & GPU Offset Pill Selectors
+      cpuFanOffset = cfg.cpuFanOffsetPercent || 0;
+      gpuFanOffset = cfg.gpuFanOffsetPercent || 0;
+      syncOffsetPillUi();
 
       // Live sync System Settings (Tab 06 & Tab 02 boot switches)
       const autoStartOn = !!cfg.autoStartWithWindows;
@@ -1593,46 +1571,33 @@
       });
     }
 
-    // Dual Fan Curve Draggable Studio (CPU Cyan + GPU Mint) & Auto-Returning Manual Sliders
-    let manualFanTimer = null;
+    // Strict Single-Selected Curve Studio (CPU or GPU) & Offset Selector
     let liveCurveDragTimer = 0;
 
-    function onManualFanSlide() {
-      manualHoldUntilMs = Date.now() + 900;
-      const c = parseInt(document.getElementById('in-man-cpu').value, 10);
-      const g = parseInt(document.getElementById('in-man-gpu').value, 10);
-      document.getElementById('man-cpu-lbl').textContent = `锁定 · ${c}%`;
-      document.getElementById('man-gpu-lbl').textContent = `锁定 · ${g}%`;
-      clearTimeout(manualFanTimer);
-      manualFanTimer = setTimeout(() => {
-        postCmd({ cmd: 'applyManualFan', cpuPct: c, gpuPct: g });
-      }, 75);
+    function syncOffsetPillUi() {
+      const cpuBtns = document.getElementById('off-cpu-group').querySelectorAll('button');
+      const gpuBtns = document.getElementById('off-gpu-group').querySelectorAll('button');
+      offsetChoices.forEach((val, idx) => {
+        if (cpuBtns[idx]) cpuBtns[idx].classList.toggle('active', val === cpuFanOffset);
+        if (gpuBtns[idx]) gpuBtns[idx].classList.toggle('active-mint', val === gpuFanOffset);
+      });
     }
 
-    function releaseManualToCurve() {
-      manualHoldUntilMs = 0;
-      submitFanCurve(true);
+    function selectFanOffset(which, val) {
+      if (which === 'cpu') cpuFanOffset = val;
+      else gpuFanOffset = val;
+      syncOffsetPillUi();
+      postCmd({ cmd: 'applyFanOffset', cpuOffset: cpuFanOffset, gpuOffset: gpuFanOffset });
     }
 
     function setCurveEditTarget(target) {
-      curveEditTarget = target;
-      ['both', 'cpu', 'gpu'].forEach(k => {
-        const el = document.getElementById('ced-' + k);
-        if (el) el.classList.toggle('active', k === target);
-      });
+      curveEditTarget = target === 'gpu' ? 'gpu' : 'cpu';
+      document.getElementById('ced-cpu').classList.toggle('active', curveEditTarget === 'cpu');
+      document.getElementById('ced-gpu').classList.toggle('active-mint', curveEditTarget === 'gpu');
       drawSplineFan();
-    }
-
-    function setDualFanPreset(cpuArr, gpuArr) {
-      manualHoldUntilMs = 0;
-      fanPts = cpuArr.slice();
-      gpuFanPts = gpuArr.slice();
-      drawSplineFan();
-      submitFanCurve(true);
     }
 
     function submitFanCurve(enabled) {
-      manualHoldUntilMs = 0;
       postCmd({ cmd: 'applyFanCurve', enabled, duties: fanPts, gpuDuties: gpuFanPts });
     }
 
@@ -1653,7 +1618,7 @@
       if (!c || c.offsetParent === null) return;
       const dpr = window.devicePixelRatio || 1;
       const w = c.parentElement.clientWidth - 16;
-      const h = 214;
+      const h = 236;
       c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px';
       const ctx = c.getContext('2d');
       ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
@@ -1661,7 +1626,6 @@
       const pL = 46, pR = 20, pT = 20, pB = 28;
       const pw = w - pL - pR, ph = h - pT - pB;
 
-      // Horizontal % grid & X-axis temperature ticks (40°C .. 95°C)
       const tMin = 40, tSpan = 56;
       const xOf = t => pL + ((t - tMin) / tSpan) * pw;
       const yOf = pct => pT + ph - (pct / 100) * ph;
@@ -1675,113 +1639,76 @@
         ctx.fillText(pct + '%', 6, y + 4);
       });
 
-      [45, 55, 65, 75, 85, 90].forEach(t => {
-        ctx.fillStyle = t >= 85 ? '#ff6b63' : '#5c6475';
+      const activeTemps = curveEditTarget === 'gpu' ? gpuFanT : fanT;
+      activeTemps.forEach((t, i) => {
+        ctx.fillStyle = i === 4 ? '#ff6b63' : '#5c6475';
         ctx.fillText(t + '°C', xOf(t) - 13, h - 8);
       });
 
-      // Red emergency protection zone (>=85C GPU / >=90C CPU)
-      const x85 = xOf(85);
-      const x90 = xOf(90);
-      ctx.fillStyle = 'rgba(255, 69, 58, 0.05)';
-      ctx.fillRect(x85, pT, w - pR - x85, ph);
-      ctx.fillStyle = 'rgba(255, 69, 58, 0.08)';
-      ctx.fillRect(x90, pT, w - pR - x90, ph);
+      // Red mandatory 100% safety zone for the currently selected curve (90°C CPU / 85°C GPU)
+      const xLimit = xOf(curveEditTarget === 'gpu' ? 85 : 90);
+      ctx.fillStyle = 'rgba(255, 69, 58, 0.07)';
+      ctx.fillRect(xLimit, pT, w - pR - xLimit, ph);
       ctx.strokeStyle = 'rgba(255, 69, 58, 0.45)';
-      ctx.beginPath(); ctx.moveTo(x90, pT); ctx.lineTo(x90, pT + ph); ctx.stroke();
-      ctx.fillStyle = '#ff453a';
-      ctx.fillText('MAX 100%', Math.min(x85 + 4, w - 76), pT + 12);
+      ctx.beginPath(); ctx.moveTo(xLimit, pT); ctx.lineTo(xLimit, pT + ph); ctx.stroke();
 
       const cpuPts = fanT.map((t, i) => ({ x: xOf(t), y: yOf(fanPts[i]), t, pct: fanPts[i] }));
       const gpuPts = gpuFanT.map((t, i) => ({ x: xOf(t), y: yOf(gpuFanPts[i]), t, pct: gpuFanPts[i] }));
 
-      const cpuAlpha = curveEditTarget === 'gpu' ? 0.35 : 1.0;
-      const gpuAlpha = curveEditTarget === 'cpu' ? 0.35 : 1.0;
+      const isCpu = curveEditTarget === 'cpu';
 
-      // 1. Draw GPU Curve (Mint #32d74b)
+      // Draw inactive curve softly in background first (no anchor clutter)
+      const bgPts = isCpu ? gpuPts : cpuPts;
       ctx.save();
-      ctx.globalAlpha = gpuAlpha;
-      ctx.strokeStyle = '#32d74b';
-      ctx.lineWidth = curveEditTarget === 'gpu' ? 2.5 : 2.0;
+      ctx.globalAlpha = 0.26;
+      ctx.strokeStyle = isCpu ? '#32d74b' : '#7ce7ff';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      gpuPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-      ctx.lineTo(w - pR, gpuPts[4].y);
+      bgPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.lineTo(w - pR, bgPts[4].y);
       ctx.stroke();
       ctx.restore();
 
-      // 2. Draw CPU Curve (Cryo Cyan #7ce7ff)
-      ctx.save();
-      ctx.globalAlpha = cpuAlpha;
-      const hystPx = (2.5 / tSpan) * pw;
-      ctx.fillStyle = 'rgba(124, 231, 255, 0.07)';
+      // Draw active selected curve prominently with hysteresis band & draggable anchors
+      const fgPts = isCpu ? cpuPts : gpuPts;
+      const fgColor = isCpu ? '#7ce7ff' : '#32d74b';
+      const hystPx = ((isCpu ? 2.5 : 2.0) / tSpan) * pw;
+
+      ctx.fillStyle = isCpu ? 'rgba(124, 231, 255, 0.08)' : 'rgba(50, 215, 75, 0.08)';
       ctx.beginPath();
-      cpuPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-      for (let i = 4; i >= 0; i--) ctx.lineTo(Math.max(pL, cpuPts[i].x - hystPx), cpuPts[i].y);
+      fgPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      for (let i = 4; i >= 0; i--) ctx.lineTo(Math.max(pL, fgPts[i].x - hystPx), fgPts[i].y);
       ctx.closePath(); ctx.fill();
 
-      ctx.strokeStyle = '#7ce7ff';
-      ctx.lineWidth = curveEditTarget === 'cpu' ? 2.5 : 2.0;
+      ctx.strokeStyle = fgColor;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      cpuPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-      ctx.lineTo(w - pR, cpuPts[4].y);
+      fgPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.lineTo(w - pR, fgPts[4].y);
       ctx.stroke();
-      ctx.restore();
 
-      // 3. Live CPU & GPU Operating Vertical Markers + Intersection Dots + Labels
-      const cpuClamped = Math.max(tMin, Math.min(95, liveCpuTemp));
-      const gpuClamped = Math.max(tMin, Math.min(95, liveGpuTemp));
-      const cpuX = xOf(cpuClamped);
-      const gpuX = xOf(gpuClamped);
-      const cpuOpY = yOf(evalCurveJs(liveCpuTemp, fanT, fanPts));
-      const gpuOpY = yOf(evalCurveJs(liveGpuTemp, gpuFanT, gpuFanPts));
-
+      // Live operating temperature marker for active target
+      const liveT = isCpu ? liveCpuTemp : liveGpuTemp;
+      const opX = xOf(Math.max(tMin, Math.min(95, liveT)));
+      const opY = yOf(evalCurveJs(liveT, isCpu ? fanT : gpuFanT, isCpu ? fanPts : gpuFanPts));
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = 'rgba(124, 231, 255, 0.55)';
-      ctx.beginPath(); ctx.moveTo(cpuX, pT); ctx.lineTo(cpuX, pT + ph); ctx.stroke();
-      ctx.strokeStyle = 'rgba(50, 215, 75, 0.60)';
-      ctx.beginPath(); ctx.moveTo(gpuX, pT); ctx.lineTo(gpuX, pT + ph); ctx.stroke();
+      ctx.strokeStyle = isCpu ? 'rgba(124, 231, 255, 0.55)' : 'rgba(50, 215, 75, 0.60)';
+      ctx.beginPath(); ctx.moveTo(opX, pT); ctx.lineTo(opX, pT + ph); ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = fgColor;
+      ctx.beginPath(); ctx.arc(opX, opY, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText(`${isCpu ? 'CPU' : 'GPU'} ${liveT.toFixed(0)}°`, Math.min(w - pR - 58, Math.max(pL + 4, opX + 5)), pT + 12);
 
-      // Operating intersection dots & live tags
-      ctx.fillStyle = '#7ce7ff';
-      ctx.beginPath(); ctx.arc(cpuX, cpuOpY, 4, 0, Math.PI * 2); ctx.fill();
-      ctx.fillText(`CPU ${liveCpuTemp.toFixed(0)}°`, Math.min(w - pR - 58, Math.max(pL + 2, cpuX + 4)), pT + 11);
-
-      ctx.fillStyle = '#32d74b';
-      ctx.beginPath(); ctx.arc(gpuX, gpuOpY, 4, 0, Math.PI * 2); ctx.fill();
-      const gpuLblY = Math.abs(cpuX - gpuX) < 58 ? pT + 24 : pT + 11;
-      ctx.fillText(`GPU ${liveGpuTemp.toFixed(0)}°`, Math.min(w - pR - 58, Math.max(pL + 2, gpuX + 4)), gpuLblY);
-
-      // 4. Draw GPU Anchors
-      ctx.save();
-      ctx.globalAlpha = gpuAlpha;
-      gpuPts.forEach((p, i) => {
-        ctx.beginPath(); ctx.arc(p.x, p.y, i === 4 ? 4.5 : 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = i === 4 ? '#ff453a' : '#32d74b'; ctx.fill();
-        ctx.strokeStyle = '#090b0f'; ctx.lineWidth = 1.5; ctx.stroke();
-        if (curveEditTarget === 'gpu' || (curveEditTarget === 'both' && Math.abs(p.y - cpuPts[i].y) > 14)) {
-          ctx.fillStyle = '#86efac';
-          ctx.fillText(p.pct + '%', p.x - 12, p.y + 16);
-        }
+      // Active curve anchors ONLY (strict single-curve dragging!)
+      fgPts.forEach((p, i) => {
+        ctx.beginPath(); ctx.arc(p.x, p.y, i === 4 ? 4.5 : 6, 0, Math.PI * 2);
+        ctx.fillStyle = i === 4 ? '#ff453a' : '#f2f4f8'; ctx.fill();
+        ctx.strokeStyle = fgColor; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(p.pct + '%', p.x - 12, p.y - 11);
       });
-      ctx.restore();
 
-      // 5. Draw CPU Anchors
-      ctx.save();
-      ctx.globalAlpha = cpuAlpha;
-      cpuPts.forEach((p, i) => {
-        ctx.beginPath(); ctx.arc(p.x, p.y, i === 4 ? 4.5 : 5.8, 0, Math.PI * 2);
-        ctx.fillStyle = i === 4 ? '#ff453a' : '#7ce7ff'; ctx.fill();
-        ctx.strokeStyle = '#090b0f'; ctx.lineWidth = 1.5; ctx.stroke();
-        if (curveEditTarget !== 'gpu') {
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillText(p.pct + '%', p.x - 12, p.y - 10);
-        }
-      });
-      ctx.restore();
-
-      c._cpuPts = cpuPts;
-      c._gpuPts = gpuPts;
+      c._activePts = fgPts;
       c._bounds = { pT, ph };
     }
 
@@ -1792,38 +1719,19 @@
         return { x: e.clientX - r.left, y: e.clientY - r.top };
       };
       c.addEventListener('mousedown', e => {
-        if (!c._cpuPts || !c._gpuPts) return;
+        if (!c._activePts) return;
         const p = getP(e);
-        let bestDist = 20;
         dragFanIdx = -1;
-
-        if (curveEditTarget !== 'gpu') {
-          c._cpuPts.forEach((pt, i) => {
-            const d = Math.hypot(pt.x - p.x, pt.y - p.y);
-            if (i < 4 && d < bestDist) {
-              bestDist = d;
-              dragFanIdx = i;
-              dragFanWhich = curveEditTarget === 'both' ? 'both' : 'cpu';
-            }
-          });
-        }
-        if (curveEditTarget !== 'cpu') {
-          c._gpuPts.forEach((pt, i) => {
-            const d = Math.hypot(pt.x - p.x, pt.y - p.y);
-            if (i < 4 && d < bestDist) {
-              bestDist = d;
-              dragFanIdx = i;
-              dragFanWhich = curveEditTarget === 'both' ? 'both' : 'gpu';
-            }
-          });
-        }
+        c._activePts.forEach((pt, i) => {
+          if (i < 4 && Math.hypot(pt.x - p.x, pt.y - p.y) < 18) dragFanIdx = i;
+        });
       });
       window.addEventListener('mousemove', e => {
         if (dragFanIdx < 0 || !c._bounds) return;
         const p = getP(e);
         const v = Math.max(18, Math.min(100, Math.round(((c._bounds.pT + c._bounds.ph - p.y) / c._bounds.ph) * 100)));
-        if (dragFanWhich === 'both' || dragFanWhich === 'cpu') fanPts[dragFanIdx] = v;
-        if (dragFanWhich === 'both' || dragFanWhich === 'gpu') gpuFanPts[dragFanIdx] = v;
+        if (curveEditTarget === 'gpu') gpuFanPts[dragFanIdx] = v;
+        else fanPts[dragFanIdx] = v;
         drawSplineFan();
         const now = Date.now();
         if (now - liveCurveDragTimer >= 110) {

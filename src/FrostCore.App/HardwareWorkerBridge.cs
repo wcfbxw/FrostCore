@@ -369,6 +369,26 @@ public static class HardwareWorkerServer
                     });
                 }
 
+                case "applyFanOffset":
+                {
+                    int cOff = req?["cpuOffset"]?.GetValue<int>() ?? 0;
+                    int gOff = req?["gpuOffset"]?.GetValue<int>() ?? 0;
+                    FrostCoreConfig cfgRef;
+                    double cTemp, gTemp;
+                    lock (state.Sync)
+                    {
+                        state.Config.FanControlMode = "curve";
+                        state.Config.CustomFanCurveEnabled = true;
+                        state.Config.CpuFanOffsetPercent = cOff;
+                        state.Config.GpuFanOffsetPercent = gOff;
+                        cfgRef = state.Config;
+                        cTemp = state.LatestCpuTempC;
+                        gTemp = state.LatestGpuTempC;
+                    }
+                    var (ok, message) = fans.ApplyFanOffsets(cOff, gOff, cfgRef, cTemp, gTemp);
+                    return JsonSerializer.Serialize(new { ok, message });
+                }
+
                 case "applyManualFan":
                 {
                     int cpuPct = req?["cpuPct"]?.GetValue<int>() ?? 65;

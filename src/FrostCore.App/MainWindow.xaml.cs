@@ -415,6 +415,29 @@ public partial class MainWindow : Window
                     break;
                 }
 
+                case "applyFanOffset":
+                {
+                    int cOff = Math.Clamp(msg?["cpuOffset"]?.GetValue<int>() ?? 0, -20, 25);
+                    int gOff = Math.Clamp(msg?["gpuOffset"]?.GetValue<int>() ?? 0, -20, 25);
+                    _config.FanControlMode = "curve";
+                    _config.CustomFanCurveEnabled = true;
+                    _config.CpuFanOffsetPercent = cOff;
+                    _config.GpuFanOffsetPercent = gOff;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyFanOffset", cpuOffset = cOff, gpuOffset = gOff });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        SendToast(false, "调节转速偏移需允许管理员权限");
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
                 case "applyManualFan":
                 {
                     int cpuPct = Math.Clamp(msg?["cpuPct"]?.GetValue<int>() ?? _config.ManualCpuFanPercent, 20, 100);
@@ -552,6 +575,8 @@ public partial class MainWindow : Window
                     _config.GpuTargetTempC = 78;
                     _config.FanControlMode = "curve";
                     _config.CustomFanCurveEnabled = true;
+                    _config.CpuFanOffsetPercent = 0;
+                    _config.GpuFanOffsetPercent = 0;
                     _config.FanCurveDuties = [34, 48, 66, 84, 100];
                     _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
                     _config.AutoStartWithWindows = keepAutoStart;
@@ -608,6 +633,8 @@ public partial class MainWindow : Window
     private async Task ApplyPresetModeAsync(string mode)
     {
         double maxTurbo = _latestSnapshot?.Cpu.MaxTurboGhz ?? 4.50;
+        _config.CpuFanOffsetPercent = 0;
+        _config.GpuFanOffsetPercent = 0;
         switch (mode.ToLowerInvariant())
         {
             case "eco":
@@ -619,7 +646,7 @@ public partial class MainWindow : Window
                 _config.FanCurveDuties = [24, 34, 48, 68, 100];
                 _config.GpuFanCurveDuties = [24, 36, 52, 72, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 150);
-                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 双风扇静音曲线已接管（手动滑块已自动归位）");
+                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 静音风道曲线（偏移已归零）");
                 break;
 
             case "apex":
@@ -631,7 +658,7 @@ public partial class MainWindow : Window
                 _config.FanCurveDuties = [50, 68, 86, 96, 100];
                 _config.GpuFanCurveDuties = [52, 72, 88, 96, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 0);
-                SendToast(true, "已切换至【极速模式】：全核满睿频 + 双风扇激进曲线已拉升（手动滑块已自动归位）");
+                SendToast(true, "已切换至【极速模式】：全核满睿频 + 激进风道曲线（偏移已归零）");
                 break;
 
             default:
@@ -643,12 +670,13 @@ public partial class MainWindow : Window
                 _config.FanCurveDuties = [34, 48, 66, 84, 100];
                 _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 51);
-                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 双风扇温控曲线已归位");
+                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 均衡风道曲线（偏移已归零）");
                 break;
         }
 
         if (_worker.IsConnected)
         {
+            await _worker.SendAsync(new { op = "applyFanOffset", cpuOffset = 0, gpuOffset = 0 });
             JsonNode? r = await _worker.SendAsync(new
             {
                 op = "applyFanCurve",
