@@ -105,14 +105,14 @@ public static class HardwareWorkerServer
 
         using var cts = new CancellationTokenSource();
 
-        // Dedicated non-blocking EC fan background loop (every 1400ms)
+        // Dedicated non-blocking 500ms high-rate EC fan closed-loop controller
         _ = Task.Run(async () =>
         {
             while (!cts.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(1400, cts.Token).ConfigureAwait(false);
+                    await Task.Delay(500, cts.Token).ConfigureAwait(false);
                     if (hwReady)
                         _ = TriggerSingleFlightEcPoll(state, fans, lighting);
                 }
@@ -338,19 +338,36 @@ public static class HardwareWorkerServer
                     bool en = req?["enabled"]?.GetValue<bool>() ?? true;
                     int[] duties;
                     FrostCoreConfig cfgRef;
+                    double cTemp, gTemp;
                     lock (state.Sync)
                     {
                         duties = req?["duties"]?.Deserialize<int[]>() ?? state.Config.FanCurveDuties;
+                        state.Config.CustomFanCurveEnabled = en;
+                        state.Config.FanControlMode = en ? "curve" : "auto";
+                        state.Config.FanCurveDuties = duties;
+                        cfgRef = state.Config;
+                        cTemp = state.LatestCpuTempC;
+                        gTemp = state.LatestGpuTempC;
+                    }
+                    var (ok, message) = fans.ApplyCustomCurve(en, duties, cfgRef, cTemp, gTemp);
+                    return JsonSerializer.Serialize(new { ok, message });
+                }
+
+                case "applyManualFan":
+                {
+                    int cpuPct = req?["cpuPct"]?.GetValue<int>() ?? 65;
+                    int gpuPct = req?["gpuPct"]?.GetValue<int>() ?? 65;
+                    FrostCoreConfig cfgRef;
+                    lock (state.Sync)
+                    {
+                        state.Config.FanControlMode = "manual";
+                        state.Config.CustomFanCurveEnabled = false;
+                        state.Config.ManualCpuFanPercent = cpuPct;
+                        state.Config.ManualGpuFanPercent = gpuPct;
                         cfgRef = state.Config;
                     }
-                    var task = Task.Run(() => fans.ApplyCustomCurve(en, duties, cfgRef));
-                    if (task.Wait(1500))
-                    {
-                        var (ok, message) = task.Result;
-                        _ = TriggerSingleFlightEcPoll(state, fans, lighting);
-                        return JsonSerializer.Serialize(new { ok, message });
-                    }
-                    return JsonSerializer.Serialize(new { ok = true, message = "温控曲线已下发至后台 EC 队列" });
+                    var (ok, message) = fans.ApplyManualFanSpeeds(cpuPct, gpuPct, cfgRef);
+                    return JsonSerializer.Serialize(new { ok, message });
                 }
 
                 case "applyLighting":

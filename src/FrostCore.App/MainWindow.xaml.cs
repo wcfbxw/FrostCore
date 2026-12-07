@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         _config = ConfigStore.Load();
         _timer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 500, 3000))
+            Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 400, 2000))
         };
         _timer.Tick += async (_, _) => await PushTickAsync();
 
@@ -267,7 +267,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "setPreset":
-                    ApplyPresetMode(msg?["mode"]?.GetValue<string>() ?? "frost");
+                    await ApplyPresetModeAsync(msg?["mode"]?.GetValue<string>() ?? "frost");
                     await PushTickAsync();
                     break;
 
@@ -345,6 +345,7 @@ public partial class MainWindow : Window
                         ? arr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
                         : _config.FanCurveDuties;
                     _config.CustomFanCurveEnabled = enabled;
+                    _config.FanControlMode = enabled ? "curve" : "auto";
                     _config.FanCurveDuties = duties;
                     ConfigStore.Save(_config);
 
@@ -356,6 +357,29 @@ public partial class MainWindow : Window
                     else
                     {
                         SendToast(false, "自定义曲线已保存；控制风扇需允许守护进程管理员权限");
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applyManualFan":
+                {
+                    int cpuPct = Math.Clamp(msg?["cpuPct"]?.GetValue<int>() ?? _config.ManualCpuFanPercent, 20, 100);
+                    int gpuPct = Math.Clamp(msg?["gpuPct"]?.GetValue<int>() ?? _config.ManualGpuFanPercent, 20, 100);
+                    _config.FanControlMode = "manual";
+                    _config.CustomFanCurveEnabled = false;
+                    _config.ManualCpuFanPercent = cpuPct;
+                    _config.ManualGpuFanPercent = gpuPct;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyManualFan", cpuPct, gpuPct });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        SendToast(false, "手动转速需允许守护进程管理员权限");
                     }
                     await PushTickAsync();
                     break;
@@ -441,7 +465,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyPresetMode(string mode)
+    private async Task ApplyPresetModeAsync(string mode)
     {
         double maxTurbo = _latestSnapshot?.Cpu.MaxTurboGhz ?? 4.50;
         switch (mode.ToLowerInvariant())
@@ -450,24 +474,39 @@ public partial class MainWindow : Window
                 _config.ActiveMode = PerformanceMode.Eco;
                 _config.AcMinFreqGhz = 0.80;
                 _config.AcMaxFreqGhz = Math.Min(3.40, maxTurbo);
+                _config.FanControlMode = "curve";
+                _config.CustomFanCurveEnabled = true;
+                _config.FanCurveDuties = [24, 34, 48, 68, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 150);
-                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz，空闲自动深度降频省电");
+                if (_worker.IsConnected)
+                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
+                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 低噪静音风道曲线即刻生效");
                 break;
 
             case "apex":
                 _config.ActiveMode = PerformanceMode.Apex;
                 _config.AcMinFreqGhz = Math.Min(4.10, maxTurbo);
                 _config.AcMaxFreqGhz = maxTurbo;
+                _config.FanControlMode = "curve";
+                _config.CustomFanCurveEnabled = true;
+                _config.FanCurveDuties = [50, 68, 86, 96, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 0);
-                SendToast(true, "已切换至【极速模式】：全核睿频完全释放，SpeedShift EPP 最快响应");
+                if (_worker.IsConnected)
+                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
+                SendToast(true, "已切换至【极速模式】：全核满睿频 + 激进瞬态风道曲线即刻拉升");
                 break;
 
             default:
                 _config.ActiveMode = PerformanceMode.Frost;
                 _config.AcMinFreqGhz = Math.Min(3.50, maxTurbo);
                 _config.AcMaxFreqGhz = Math.Min(4.10, maxTurbo);
+                _config.FanControlMode = "curve";
+                _config.CustomFanCurveEnabled = true;
+                _config.FanCurveDuties = [34, 48, 66, 84, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 51);
-                SendToast(true, "已切换至【冰核均衡】：精准锁定 3.50 ~ 4.10 GHz 甜点温控区间");
+                if (_worker.IsConnected)
+                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
+                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 前馈响应风道已联动");
                 break;
         }
         ConfigStore.Save(_config);
@@ -534,9 +573,9 @@ public partial class MainWindow : Window
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开 FrostCore 冰核主控台", null, (_, _) => Dispatcher.Invoke(RestoreFromSystemTray));
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("情景：静音省电 (3.4G)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("eco")));
-        menu.Items.Add("情景：冰核均衡 (3.5~4.1G)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("frost")));
-        menu.Items.Add("情景：极速释放 (满睿频)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("apex")));
+        menu.Items.Add("情景：静音省电 (3.4G)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("eco")));
+        menu.Items.Add("情景：冰核均衡 (3.5~4.1G)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("frost")));
+        menu.Items.Add("情景：极速释放 (满睿频)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("apex")));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("开关一键强冷 (100% 风扇)", null, (_, _) => Dispatcher.Invoke(async () =>
         {

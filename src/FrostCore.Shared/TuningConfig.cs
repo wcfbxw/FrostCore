@@ -12,7 +12,7 @@ public enum PerformanceMode
 public sealed class FrostCoreConfig
 {
     public PerformanceMode ActiveMode { get; set; } = PerformanceMode.Frost;
-    public int PollingIntervalMs { get; set; } = 1000;
+    public int PollingIntervalMs { get; set; } = 600;
 
     // CPU Settings
     public double AcMinFreqGhz { get; set; } = 3.50;
@@ -28,9 +28,12 @@ public sealed class FrostCoreConfig
     public double GpuTargetPowerWatts { get; set; } = 0; // 0 = VBIOS Default
     public int GpuTargetTempC { get; set; } = 78;
 
-    // Fan Curve (5 points at 45, 60, 72, 82, 90 C)
-    public bool CustomFanCurveEnabled { get; set; } = false;
-    public int[] FanCurveDuties { get; set; } = [34, 46, 62, 80, 100];
+    // Fan Control ("curve" | "manual" | "auto") & 5-point Curve at 45, 60, 72, 82, 90 C
+    public string FanControlMode { get; set; } = "curve";
+    public bool CustomFanCurveEnabled { get; set; } = true;
+    public int[] FanCurveDuties { get; set; } = [34, 48, 66, 84, 100];
+    public int ManualCpuFanPercent { get; set; } = 65;
+    public int ManualGpuFanPercent { get; set; } = 65;
 
     // Keyboard Lighting
     public string LightingMode { get; set; } = "thermal"; // "thermal" | "zone" | "off"

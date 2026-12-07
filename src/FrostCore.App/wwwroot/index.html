@@ -721,15 +721,35 @@
           <div class="panel stack" style="gap:9px;padding:14px 16px;justify-content:space-between">
             <div class="row-between">
               <span class="micro">EC CONTROL AUTHORITY</span>
-              <span id="th-provider-tag" class="mono" style="font-size:11px;color:var(--cryo)">EC WMI</span>
+              <span id="th-provider-tag" class="mono" style="font-size:11px;color:var(--cryo)">EC RING-0</span>
             </div>
             <div>
-              <div id="th-ec-mode" style="font-size:15px;font-weight:700;color:#fff">主板 EC 自动温控</div>
+              <div id="th-ec-mode" style="font-size:14.5px;font-weight:700;color:#fff">冰核前馈曲线</div>
               <div id="th-ec-fw" class="mono" style="font-size:11.5px;color:var(--ink-low);margin-top:4px">正在同步主板固件版本...</div>
             </div>
             <div class="row-between mono" style="font-size:11px;border-top:1px solid var(--hairline);padding-top:7px">
-              <span style="color:var(--ink-low)">联动热源峰值</span>
+              <span style="color:var(--ink-low)">0.5s 闭环前馈轮询</span>
               <span id="th-hotspot-txt" style="color:var(--mint);font-weight:700">-- °C</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Independent CPU / GPU Manual Speed Fader Bar -->
+        <div class="panel" style="padding:13px 16px">
+          <div class="grid-2" style="gap:18px;align-items:center">
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                <span style="color:var(--ink-mid)">CPU 风扇独立手动直控 <small style="color:var(--ink-low)">(拖动即刻定速)</small></span>
+                <span id="man-cpu-lbl" class="mono" style="color:var(--cryo);font-weight:700">65%</span>
+              </div>
+              <input id="in-man-cpu" type="range" min="20" max="100" step="2" value="65" oninput="onManualFanSlide()" class="fader" />
+            </div>
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                <span style="color:var(--ink-mid)">GPU 风扇独立手动直控 <small style="color:var(--ink-low)">(拖动即刻定速)</small></span>
+                <span id="man-gpu-lbl" class="mono" style="color:var(--mint);font-weight:700">65%</span>
+              </div>
+              <input id="in-man-gpu" type="range" min="20" max="100" step="2" value="65" oninput="onManualFanSlide()" class="fader" />
             </div>
           </div>
         </div>
@@ -738,24 +758,24 @@
           <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px;flex-wrap:wrap">
             <div>
               <div class="micro" id="fan-fw-hdr">EC FAN CONTROLLER</div>
-              <div style="font-size:15px;font-weight:700;margin-top:2px">可拖拽温控风道曲线 · ±3°C 防呼吸迟滞带</div>
+              <div style="font-size:15px;font-weight:700;margin-top:2px">零延迟前馈温控曲线 · 拖动锚点实时变速</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <button class="btn-ghost" onclick="setFanNodes([22,30,44,66,100])">静音</button>
-              <button class="btn-ghost" onclick="setFanNodes([34,46,62,80,100])">均衡</button>
-              <button class="btn-ghost" onclick="setFanNodes([50,68,85,96,100])">激进</button>
-              <button class="btn-ghost" onclick="submitFanCurve(false)">恢复 EC 自动</button>
-              <button class="btn-primary" onclick="submitFanCurve(true)">激活自定义曲线</button>
+              <button class="btn-ghost" onclick="setFanNodes([24,34,48,68,100], true)">静音即享</button>
+              <button class="btn-ghost" onclick="setFanNodes([34,48,66,84,100], true)">冰核均衡</button>
+              <button class="btn-ghost" onclick="setFanNodes([50,68,86,96,100], true)">激进散热</button>
+              <button class="btn-ghost" onclick="submitFanCurve(false)">归还主板 EC 自动</button>
+              <button class="btn-primary" onclick="submitFanCurve(true)">切回智能曲线</button>
             </div>
           </div>
 
           <div class="well" style="padding:8px">
-            <canvas id="splineFanCanvas" height="226" style="width:100%;display:block;cursor:ns-resize"></canvas>
+            <canvas id="splineFanCanvas" height="206" style="width:100%;display:block;cursor:ns-resize"></canvas>
           </div>
 
           <div class="row-between mono" style="font-size:11.5px;color:var(--ink-low)">
-            <span>直接按住白色锚点上下拖动调速；绿色虚线为当前实时核心温度工况线</span>
-            <span style="color:var(--crimson)">≥90°C 强制 100% 满速保护 ｜ 退出自动归还主板 EC</span>
+            <span>按住锚点拖动即刻实时调速（青色虚线=CPU 温度，绿色虚线=GPU 等效满载温区）</span>
+            <span style="color:var(--crimson)">≥90°C CPU / ≥85°C GPU 强制 100% 保护 ｜ 退出归还 EC</span>
           </div>
         </div>
       </section>
@@ -1084,6 +1104,14 @@
         else document.getElementById('in-g-pwr').value = gpuMaxLimitW;
         document.getElementById('in-g-tmp').value = cfg.gpuTargetTempC || 78;
         if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
+        if (cfg.manualCpuFanPercent) {
+          document.getElementById('in-man-cpu').value = cfg.manualCpuFanPercent;
+          document.getElementById('man-cpu-lbl').textContent = cfg.manualCpuFanPercent + '%';
+        }
+        if (cfg.manualGpuFanPercent) {
+          document.getElementById('in-man-gpu').value = cfg.manualGpuFanPercent;
+          document.getElementById('man-gpu-lbl').textContent = cfg.manualGpuFanPercent + '%';
+        }
         kbMode = cfg.lightingMode || 'thermal';
         document.getElementById('sw-l').value = cfg.zoneLeftHex || '#7ce7ff';
         document.getElementById('sw-m').value = cfg.zoneMidHex || '#e2e8f0';
@@ -1092,6 +1120,8 @@
         syncCpuUi();
         syncGpuUi();
         updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+      } else if (dragFanIdx < 0 && cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) {
+        fanPts = cfg.fanCurveDuties.slice();
       }
 
       if (kbMode === 'thermal') {
@@ -1383,8 +1413,27 @@
       });
     }
 
-    // Fan Curve Draggable Studio
-    function setFanNodes(arr) { fanPts = arr.slice(); drawSplineFan(); }
+    // Fan Curve Draggable Studio & Direct Manual Sliders
+    let manualFanTimer = null;
+    let liveCurveDragTimer = 0;
+
+    function onManualFanSlide() {
+      const c = parseInt(document.getElementById('in-man-cpu').value, 10);
+      const g = parseInt(document.getElementById('in-man-gpu').value, 10);
+      document.getElementById('man-cpu-lbl').textContent = c + '%';
+      document.getElementById('man-gpu-lbl').textContent = g + '%';
+      clearTimeout(manualFanTimer);
+      manualFanTimer = setTimeout(() => {
+        postCmd({ cmd: 'applyManualFan', cpuPct: c, gpuPct: g });
+      }, 75);
+    }
+
+    function setFanNodes(arr, applyNow) {
+      fanPts = arr.slice();
+      drawSplineFan();
+      if (applyNow) submitFanCurve(true);
+    }
+
     function submitFanCurve(enabled) {
       postCmd({ cmd: 'applyFanCurve', enabled, duties: fanPts });
     }
@@ -1394,7 +1443,7 @@
       if (!c || c.offsetParent === null) return;
       const dpr = window.devicePixelRatio || 1;
       const w = c.parentElement.clientWidth - 16;
-      const h = 226;
+      const h = 206;
       c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px';
       const ctx = c.getContext('2d');
       ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
@@ -1437,11 +1486,18 @@
       ctx.lineTo(w - pR, pts[pts.length - 1].y);
       ctx.stroke();
 
-      const hot = Math.max(40, Math.min(100, Math.max(liveCpuTemp, liveGpuTemp)));
-      const opX = pL + ((hot - 40) / 60) * pw;
-      ctx.strokeStyle = 'rgba(50, 215, 75, 0.55)';
+      // Draw both live CPU temp line (cryo) and GPU calibrated thermal line (+6C, mint)
+      const cpuClamped = Math.max(40, Math.min(100, liveCpuTemp));
+      const gpuEffClamped = Math.max(40, Math.min(100, liveGpuTemp + 6));
+      const cpuX = pL + ((cpuClamped - 40) / 60) * pw;
+      const gpuX = pL + ((gpuEffClamped - 40) / 60) * pw;
+
       ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.moveTo(opX, pT); ctx.lineTo(opX, pT + ph); ctx.stroke();
+      ctx.strokeStyle = 'rgba(124, 231, 255, 0.55)';
+      ctx.beginPath(); ctx.moveTo(cpuX, pT); ctx.lineTo(cpuX, pT + ph); ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(50, 215, 75, 0.60)';
+      ctx.beginPath(); ctx.moveTo(gpuX, pT); ctx.lineTo(gpuX, pT + ph); ctx.stroke();
       ctx.setLineDash([]);
 
       pts.forEach((p, i) => {
@@ -1470,10 +1526,20 @@
         if (dragFanIdx < 0 || !c._bounds) return;
         const p = getP(e);
         const v = Math.round(((c._bounds.pT + c._bounds.ph - p.y) / c._bounds.ph) * 100);
-        fanPts[dragFanIdx] = Math.max(15, Math.min(100, v));
+        fanPts[dragFanIdx] = Math.max(18, Math.min(100, v));
         drawSplineFan();
+        const now = Date.now();
+        if (now - liveCurveDragTimer >= 110) {
+          liveCurveDragTimer = now;
+          submitFanCurve(true);
+        }
       });
-      window.addEventListener('mouseup', () => { dragFanIdx = -1; });
+      window.addEventListener('mouseup', () => {
+        if (dragFanIdx >= 0) {
+          dragFanIdx = -1;
+          submitFanCurve(true);
+        }
+      });
     })();
 
     // Keyboard Deck Visuals & Submit

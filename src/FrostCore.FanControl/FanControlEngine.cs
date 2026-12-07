@@ -38,8 +38,15 @@ public sealed class FanControlEngine : IDisposable
     private bool _maxCoolActive;
     private bool _emergencyActive;
     private bool _weTookManualControl;
-    private double _hysteresisPeakTempC;
-    private int _lastAppliedDutyPct = -1;
+    private double _cpuHystPeakC;
+    private double _gpuHystPeakC;
+    private double _prevCpuTempC;
+    private double _prevGpuTempC;
+    private int _cpuBoostHoldTicks;
+    private int _gpuBoostHoldTicks;
+    private int _lastAppliedCpuDutyPct = -1;
+    private int _lastAppliedGpuDutyPct = -1;
+    private DateTime _lastEcDutyWriteUtc = DateTime.MinValue;
 
     // Anti-collision glitch filter state
     private int _lastValidCpuRpm;
@@ -139,27 +146,30 @@ public sealed class FanControlEngine : IDisposable
             return;
         }
 
+        string mode = ResolveActiveFanMode(config);
+
         if (_emergencyActive)
         {
-            ApplyDirectEcFanDutyPercent(100);
+            ApplyIndependentEcFanDuties(100, 100, forceWrite: true);
             next.ControlModeText = "高温紧急满速保护 (100%)";
         }
         else if (_maxCoolActive)
         {
-            ApplyDirectEcFanDutyPercent(100);
+            ApplyIndependentEcFanDuties(100, 100, forceWrite: false);
             next.ControlModeText = "强冷风暴满速 (100%)";
         }
-        else if (config.CustomFanCurveEnabled)
+        else if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase))
         {
-            double hotspot = Math.Max(cpuTempC, gpuTempC);
-            if (hotspot >= _hysteresisPeakTempC)
-                _hysteresisPeakTempC = hotspot;
-            else if (_hysteresisPeakTempC - hotspot >= 3.0)
-                _hysteresisPeakTempC = hotspot;
-
-            int targetPct = EvaluateCurvePercent(_hysteresisPeakTempC, config.FanCurveDuties);
-            ApplyDirectEcFanDutyPercent(targetPct);
-            next.ControlModeText = $"冰核曲线接管 ({targetPct}% · ±3°C迟滞)";
+            int cPct = Math.Clamp(config.ManualCpuFanPercent, 20, 100);
+            int gPct = Math.Clamp(config.ManualGpuFanPercent, 20, 100);
+            ApplyIndependentEcFanDuties(cPct, gPct, forceWrite: false);
+            next.ControlModeText = $"双风扇独立直控 (CPU {cPct}% / GPU {gPct}%)";
+        }
+        else if (string.Equals(mode, "curve", StringComparison.OrdinalIgnoreCase))
+        {
+            var (targetCpuPct, targetGpuPct) = ComputeResponsiveDualFanTargets(cpuTempC, gpuTempC, config.FanCurveDuties);
+            ApplyIndependentEcFanDuties(targetCpuPct, targetGpuPct, forceWrite: false);
+            next.ControlModeText = $"冰核前馈曲线 (CPU {targetCpuPct}% / GPU {targetGpuPct}%)";
         }
         else
         {
@@ -171,6 +181,19 @@ public sealed class FanControlEngine : IDisposable
         }
 
         ReadDirectEcFanTelemetry(next, gpuTempC);
+
+        // Closed-loop anti-hijack check: if Clevo EC internally reset PWM duty away from our active target, re-assert immediately!
+        if (_weTookManualControl && !_emergencyActive && !_maxCoolActive)
+        {
+            bool cpuDrifted = _lastAppliedCpuDutyPct > 0 && next.CpuFanDutyPercent > 0 && Math.Abs(next.CpuFanDutyPercent - _lastAppliedCpuDutyPct) >= 5;
+            bool gpuDrifted = _lastAppliedGpuDutyPct > 0 && next.GpuFanDutyPercent > 0 && Math.Abs(next.GpuFanDutyPercent - _lastAppliedGpuDutyPct) >= 5;
+            if (cpuDrifted || gpuDrifted)
+            {
+                ApplyIndependentEcFanDuties(_lastAppliedCpuDutyPct, _lastAppliedGpuDutyPct, forceWrite: true);
+                next.CpuFanDutyPercent = _lastAppliedCpuDutyPct;
+                next.GpuFanDutyPercent = _lastAppliedGpuDutyPct;
+            }
+        }
 
         if (_emergencyActive || _maxCoolActive)
         {
@@ -190,6 +213,52 @@ public sealed class FanControlEngine : IDisposable
         CopyCachedTelemetryTo(fan);
     }
 
+    private static string ResolveActiveFanMode(FrostCoreConfig cfg)
+    {
+        if (!string.IsNullOrWhiteSpace(cfg.FanControlMode))
+        {
+            if (string.Equals(cfg.FanControlMode, "manual", StringComparison.OrdinalIgnoreCase))
+                return "manual";
+            if (string.Equals(cfg.FanControlMode, "auto", StringComparison.OrdinalIgnoreCase))
+                return "auto";
+            if (string.Equals(cfg.FanControlMode, "curve", StringComparison.OrdinalIgnoreCase))
+                return cfg.CustomFanCurveEnabled ? "curve" : "auto";
+        }
+        return cfg.CustomFanCurveEnabled ? "curve" : "auto";
+    }
+
+    /// <summary>
+    /// Zero-delay fast attack + dT/dt spike pre-boost + independent CPU/GPU thermal envelope mapping + smooth 2.5C cooldown hysteresis.
+    /// </summary>
+    private (int cpuPct, int gpuPct) ComputeResponsiveDualFanTargets(double cpuTempC, double gpuTempC, int[] duties)
+    {
+        // Derivative feedforward pre-boost on sudden load spikes
+        if (_prevCpuTempC > 20 && cpuTempC - _prevCpuTempC >= 2.8) _cpuBoostHoldTicks = 4;
+        else if (_cpuBoostHoldTicks > 0) _cpuBoostHoldTicks--;
+
+        if (_prevGpuTempC > 20 && gpuTempC - _prevGpuTempC >= 1.8) _gpuBoostHoldTicks = 4;
+        else if (_gpuBoostHoldTicks > 0) _gpuBoostHoldTicks--;
+
+        _prevCpuTempC = cpuTempC;
+        _prevGpuTempC = gpuTempC;
+
+        // Shared heatpipe cross-assist + GPU +6C envelope calibration (77C GPU = 135W full load -> maps to 83C on curve!)
+        double effCpu = Math.Max(cpuTempC, gpuTempC - 4.0);
+        double effGpu = Math.Max(gpuTempC + 6.0, cpuTempC - 6.0);
+
+        // 0ms instant ramp-up; 2.5C anti-hunting hysteresis only when cooling down
+        if (effCpu >= _cpuHystPeakC || _cpuHystPeakC - effCpu >= 2.5)
+            _cpuHystPeakC = effCpu;
+
+        if (effGpu >= _gpuHystPeakC || _gpuHystPeakC - effGpu >= 2.0)
+            _gpuHystPeakC = effGpu;
+
+        int cTarget = EvaluateCurvePercent(_cpuHystPeakC, duties) + (_cpuBoostHoldTicks > 0 ? 7 : 0);
+        int gTarget = EvaluateCurvePercent(_gpuHystPeakC, duties) + (_gpuBoostHoldTicks > 0 ? 6 : 0);
+
+        return (Math.Clamp(cTarget, 18, 100), Math.Clamp(gTarget, 18, 100));
+    }
+
     public (bool ok, string message) SetMaxCool(bool enabled)
     {
         if (!_probed) Initialize();
@@ -200,7 +269,7 @@ public sealed class FanControlEngine : IDisposable
 
         if (enabled)
         {
-            bool ok = ApplyDirectEcFanDutyPercent(100);
+            bool ok = ApplyIndependentEcFanDuties(100, 100, forceWrite: true);
             lock (_snapshotLock)
             {
                 _cachedSnapshot.MaxCoolActive = true;
@@ -208,7 +277,7 @@ public sealed class FanControlEngine : IDisposable
                 _cachedSnapshot.GpuFanDutyPercent = 100;
                 _cachedSnapshot.ControlModeText = "强冷风暴满速 (100%)";
             }
-            return (ok, ok ? "强冷风暴已开启 (双涡轮 100% 满速)" : "写入 EC 强冷指令失败");
+            return (ok, ok ? "强冷风暴已开启 (双涡轮立即拉满 100%)" : "写入 EC 强冷指令失败");
         }
         else
         {
@@ -216,33 +285,80 @@ public sealed class FanControlEngine : IDisposable
             lock (_snapshotLock)
             {
                 _cachedSnapshot.MaxCoolActive = false;
-                _cachedSnapshot.ControlModeText = "主板 EC 自动温控";
+                _cachedSnapshot.ControlModeText = "已退出强冷";
             }
-            return (true, "已关闭强冷并归还主板 EC 自动温控");
+            return (true, "已关闭强冷模式");
         }
     }
 
-    public (bool ok, string message) ApplyCustomCurve(bool enabled, int[] duties, FrostCoreConfig cfg)
+    public (bool ok, string message) ApplyCustomCurve(bool enabled, int[] duties, FrostCoreConfig cfg, double liveCpuTempC = 65, double liveGpuTempC = 58)
     {
         if (!_probed) Initialize();
         if (duties.Length == 5)
         {
             for (int i = 0; i < 4; i++)
                 cfg.FanCurveDuties[i] = Math.Clamp(duties[i], 15, 100);
-            cfg.FanCurveDuties[4] = 100; // 90C node locked to 100%
+            cfg.FanCurveDuties[4] = 100;
         }
         cfg.CustomFanCurveEnabled = enabled;
+        cfg.FanControlMode = enabled ? "curve" : "auto";
         ConfigStore.Save(cfg);
 
         if (!enabled)
         {
+            _maxCoolActive = false;
             RestoreEcAutoControl();
+            lock (_snapshotLock)
+            {
+                _cachedSnapshot.MaxCoolActive = false;
+                _cachedSnapshot.ControlModeText = "主板 EC 自动温控";
+            }
             return (true, "已切换回主板 EC 原生自动温控");
         }
 
-        return _hasDirectEc
-            ? (true, "自定义温控曲线已激活 (±3°C 防呼吸迟滞 + 90°C 强制满速保护)")
-            : (false, "曲线已保存；需授予管理员权限方可接管 EC 风扇调速");
+        if (!_hasDirectEc)
+            return (false, "曲线已保存；需授予管理员权限方可接管 EC 风扇调速");
+
+        // Reset hysteresis peaks to current temperature and apply immediately (<2ms latency!)
+        _maxCoolActive = false;
+        _cpuHystPeakC = 0;
+        _gpuHystPeakC = 0;
+        var (cPct, gPct) = ComputeResponsiveDualFanTargets(liveCpuTempC, liveGpuTempC, cfg.FanCurveDuties);
+        ApplyIndependentEcFanDuties(cPct, gPct, forceWrite: true);
+        lock (_snapshotLock)
+        {
+            _cachedSnapshot.MaxCoolActive = false;
+            _cachedSnapshot.CpuFanDutyPercent = cPct;
+            _cachedSnapshot.GpuFanDutyPercent = gPct;
+            _cachedSnapshot.ControlModeText = $"冰核前馈曲线 (CPU {cPct}% / GPU {gPct}%)";
+        }
+        return (true, $"温控曲线已即刻生效 (当前目标 CPU {cPct}% / GPU {gPct}%)");
+    }
+
+    public (bool ok, string message) ApplyManualFanSpeeds(int cpuPercent, int gpuPercent, FrostCoreConfig cfg)
+    {
+        if (!_probed) Initialize();
+        int cPct = Math.Clamp(cpuPercent, 20, 100);
+        int gPct = Math.Clamp(gpuPercent, 20, 100);
+        cfg.FanControlMode = "manual";
+        cfg.CustomFanCurveEnabled = false;
+        cfg.ManualCpuFanPercent = cPct;
+        cfg.ManualGpuFanPercent = gPct;
+        ConfigStore.Save(cfg);
+
+        if (!_hasDirectEc)
+            return (false, "手动转速已保存；需管理员权限方可控制 EC");
+
+        _maxCoolActive = false;
+        bool ok = ApplyIndependentEcFanDuties(cPct, gPct, forceWrite: true);
+        lock (_snapshotLock)
+        {
+            _cachedSnapshot.MaxCoolActive = false;
+            _cachedSnapshot.CpuFanDutyPercent = cPct;
+            _cachedSnapshot.GpuFanDutyPercent = gPct;
+            _cachedSnapshot.ControlModeText = $"双风扇独立直控 (CPU {cPct}% / GPU {gPct}%)";
+        }
+        return (ok, ok ? $"已即刻锁定转速：CPU 风扇 {cPct}% · GPU 风扇 {gPct}%" : "写入 EC 转速失败");
     }
 
     public static int EvaluateCurvePercent(double tempC, int[] duties)
@@ -440,10 +556,10 @@ public sealed class FanControlEngine : IDisposable
         fan.GpuFanRpm = FilterRpm(rawGpuRpm, ref _lastValidGpuRpm, ref _missedGpuReads, ref _pendingGpuSpikeRpm);
 
         // 6. Assign true PWM Duty %
-        if (_weTookManualControl && _lastAppliedDutyPct > 0)
+        if (_weTookManualControl && (_lastAppliedCpuDutyPct > 0 || _lastAppliedGpuDutyPct > 0))
         {
-            fan.CpuFanDutyPercent = _lastAppliedDutyPct;
-            fan.GpuFanDutyPercent = _lastAppliedDutyPct;
+            fan.CpuFanDutyPercent = ecCpuDutyPct is > 0 and <= 100 ? ecCpuDutyPct.Value : _lastAppliedCpuDutyPct;
+            fan.GpuFanDutyPercent = ecGpuDutyPct is > 0 and <= 100 ? ecGpuDutyPct.Value : _lastAppliedGpuDutyPct;
         }
         else
         {
@@ -584,16 +700,25 @@ public sealed class FanControlEngine : IDisposable
         return true;
     }
 
-    private bool ApplyDirectEcFanDutyPercent(int pct)
+    private bool ApplyIndependentEcFanDuties(int cpuPct, int gpuPct, bool forceWrite)
     {
-        pct = Math.Clamp(pct, 15, 100);
-        if (_weTookManualControl && Math.Abs(pct - _lastAppliedDutyPct) < 2)
+        cpuPct = Math.Clamp(cpuPct, 18, 100);
+        gpuPct = Math.Clamp(gpuPct, 18, 100);
+        DateTime now = DateTime.UtcNow;
+
+        // Refresh EC at least every 2.0s as a keep-alive so Clevo EC internal trip points never override manual duty
+        bool heartbeatDue = (now - _lastEcDutyWriteUtc).TotalSeconds >= 2.0;
+        if (!forceWrite && !heartbeatDue && _weTookManualControl &&
+            cpuPct == _lastAppliedCpuDutyPct && gpuPct == _lastAppliedGpuDutyPct)
+        {
             return true;
+        }
 
         if (_readPort is null || _writePort is null || _isRing0Open is null || !_isRing0Open())
             return false;
 
-        byte rawByte = (byte)Math.Clamp((int)Math.Round(pct * 255.0 / 100.0), 38, 255);
+        byte rawCpuByte = (byte)Math.Clamp((int)Math.Round(cpuPct * 255.0 / 100.0), 42, 255);
+        byte rawGpuByte = (byte)Math.Clamp((int)Math.Round(gpuPct * 255.0 / 100.0), 42, 255);
         byte gpuFanId = _gpuUsesFan3 ? (byte)3 : (byte)2;
 
         lock (EcBusSync.Gate)
@@ -601,14 +726,16 @@ public sealed class FanControlEngine : IDisposable
             bool hasMutex = TryWaitEcMutex(30);
             try
             {
-                bool ok1 = WriteEcFanDutyCommand(1, rawByte);
-                bool ok2 = WriteEcFanDutyCommand(gpuFanId, rawByte);
+                bool ok1 = WriteEcFanDutyCommand(1, rawCpuByte);
+                bool ok2 = WriteEcFanDutyCommand(gpuFanId, rawGpuByte);
                 if (ok1 || ok2)
                 {
                     _weTookManualControl = true;
-                    _lastAppliedDutyPct = pct;
-                    _lastValidCpuDuty = pct;
-                    _lastValidGpuDuty = pct;
+                    _lastAppliedCpuDutyPct = cpuPct;
+                    _lastAppliedGpuDutyPct = gpuPct;
+                    _lastValidCpuDuty = cpuPct;
+                    _lastValidGpuDuty = gpuPct;
+                    _lastEcDutyWriteUtc = now;
                     return true;
                 }
             }
@@ -638,7 +765,8 @@ public sealed class FanControlEngine : IDisposable
         if (!_hasDirectEc || _writePort is null || _isRing0Open is null || !_isRing0Open())
         {
             _weTookManualControl = false;
-            _lastAppliedDutyPct = -1;
+            _lastAppliedCpuDutyPct = -1;
+            _lastAppliedGpuDutyPct = -1;
             return;
         }
 
@@ -667,7 +795,8 @@ public sealed class FanControlEngine : IDisposable
         }
 
         _weTookManualControl = false;
-        _lastAppliedDutyPct = -1;
+        _lastAppliedCpuDutyPct = -1;
+        _lastAppliedGpuDutyPct = -1;
     }
 
     private void DrainOutputBuffer()
