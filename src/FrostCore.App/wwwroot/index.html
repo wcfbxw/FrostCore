@@ -537,10 +537,10 @@
             <div class="well" style="padding:13px">
               <div class="row-between mono" style="font-size:12px;margin-bottom:8px">
                 <span style="color:var(--ink-low)">ACTIVE BAND</span>
-                <span id="band-summary" style="color:var(--cryo);font-weight:700">1.20 GHz ━━━ 4.10 GHz</span>
+                <span id="band-summary" style="color:var(--cryo);font-weight:700">3.50 GHz ━━━ 4.10 GHz</span>
               </div>
               <div style="position:relative;height:18px;background:#12161f;border-radius:4px;overflow:hidden;border:1px solid var(--hairline)">
-                <div id="band-fill" style="position:absolute;top:0;bottom:0;background:rgba(124,231,255,0.25);border-left:2px solid var(--cryo);border-right:2px solid var(--cryo);left:11%;width:78%"></div>
+                <div id="band-fill" style="position:absolute;top:0;bottom:0;background:rgba(124,231,255,0.25);border-left:2px solid var(--cryo);border-right:2px solid var(--cryo);left:73%;width:16%"></div>
               </div>
               <div class="row-between mono" style="font-size:11px;color:var(--ink-dim);margin-top:6px">
                 <span>0.8G</span><span>1.5G</span><span>2.3G</span><span>3.1G</span><span>3.8G</span><span>4.5G</span>
@@ -549,10 +549,10 @@
 
             <div>
               <div class="row-between" style="font-size:12px;margin-bottom:7px">
-                <span style="color:var(--ink-mid)">最低驻留频率 (插电模式)</span>
-                <span id="cpu-min-val" class="mono" style="font-weight:700">1.20 GHz</span>
+                <span style="color:var(--ink-mid)">最低驻留频率 (插电 &amp; 电池)</span>
+                <span id="cpu-min-val" class="mono" style="font-weight:700">3.50 GHz</span>
               </div>
-              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="1.2" oninput="onCpuDraftChange()" class="fader" />
+              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="3.5" oninput="onCpuDraftChange()" class="fader" />
             </div>
 
             <div>
@@ -1585,7 +1585,7 @@
     }
 
     function resetCpuDraft() {
-      document.getElementById('in-cpu-min').value = 1.2;
+      document.getElementById('in-cpu-min').value = Math.min(3.5, maxTurboGhz);
       document.getElementById('in-cpu-max').value = Math.min(4.1, maxTurboGhz);
       document.getElementById('in-cpu-uv').value = -75;
       document.getElementById('in-cpu-pl1').value = 155;

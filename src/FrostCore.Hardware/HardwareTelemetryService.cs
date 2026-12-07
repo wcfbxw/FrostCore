@@ -129,7 +129,7 @@ public sealed class HardwareTelemetryService : IDisposable
         }
         _memory.Update(snap.Memory);
 
-        var (minW, maxW) = PowerPlanController.ReadCurrentFrequencyWindow(_maxTurboGhz);
+        var (minW, maxW) = PowerPlanController.ReadCurrentFrequencyWindow(_maxTurboGhz, _baseClockGhz, config.AcMinFreqGhz);
         snap.Cpu.LockedMinFreqGhz = minW;
         snap.Cpu.LockedMaxFreqGhz = maxW;
 
@@ -314,7 +314,7 @@ public sealed class HardwareTelemetryService : IDisposable
 
     public (bool ok, string message) ApplyCpuTuning(double minGhz, double maxGhz, int voltageOffsetMv, double pl1W, double pl2W, FrostCoreConfig cfg)
     {
-        bool freqOk = PowerPlanController.ApplyFrequencyWindow(minGhz, maxGhz, _maxTurboGhz);
+        bool freqOk = PowerPlanController.ApplyFrequencyWindow(minGhz, maxGhz, _maxTurboGhz, _baseClockGhz);
         cfg.AcMinFreqGhz = minGhz;
         cfg.AcMaxFreqGhz = maxGhz;
         cfg.CpuVoltageOffsetMv = voltageOffsetMv;
