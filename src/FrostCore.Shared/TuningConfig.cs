@@ -30,12 +30,14 @@ public sealed class FrostCoreConfig
     public double GpuTargetPowerWatts { get; set; } = 0; // 0 = VBIOS Default
     public int GpuTargetTempC { get; set; } = 78;
 
-    // Fan Control ("curve" | "manual" | "auto") & 5-point Curve at 45, 60, 72, 82, 90 C
+    // Fan Control ("curve" | "manual" | "auto")
+    // CPU Curve: 5 points at [45, 60, 72, 82, 90] °C; GPU Curve: 5 points at [45, 58, 68, 77, 85] °C
     public string FanControlMode { get; set; } = "curve";
     public bool CustomFanCurveEnabled { get; set; } = true;
     public int[] FanCurveDuties { get; set; } = [34, 48, 66, 84, 100];
-    public int ManualCpuFanPercent { get; set; } = 65;
-    public int ManualGpuFanPercent { get; set; } = 65;
+    public int[] GpuFanCurveDuties { get; set; } = [34, 50, 70, 88, 100];
+    public int ManualCpuFanPercent { get; set; } = 34;
+    public int ManualGpuFanPercent { get; set; } = 34;
 
     // Keyboard Lighting
     public string LightingMode { get; set; } = "thermal"; // "thermal" | "zone" | "off"

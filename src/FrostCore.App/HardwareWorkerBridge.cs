@@ -288,14 +288,21 @@ public static class HardwareWorkerServer
                 case "maxCool":
                 {
                     bool en = req?["enabled"]?.GetValue<bool>() ?? false;
-                    // Run with 1.5s bound so IPC never hangs
-                    var task = Task.Run(() => fans.SetMaxCool(en));
+                    FrostCoreConfig cfgRef;
+                    double cTemp, gTemp;
+                    lock (state.Sync)
+                    {
+                        cfgRef = state.Config;
+                        cTemp = state.LatestCpuTempC;
+                        gTemp = state.LatestGpuTempC;
+                    }
+                    var task = Task.Run(() => fans.SetMaxCool(en, cfgRef, cTemp, gTemp));
                     if (task.Wait(1500))
                     {
                         var (ok, message) = task.Result;
                         return JsonSerializer.Serialize(new { ok, message });
                     }
-                    return JsonSerializer.Serialize(new { ok = true, message = en ? "强冷指令已排队下发至 EC" : "恢复自动指令已排队下发至 EC" });
+                    return JsonSerializer.Serialize(new { ok = true, message = en ? "强冷指令已排队下发至 EC" : "恢复温控指令已排队下发至 EC" });
                 }
 
                 case "applyCpu":
@@ -337,20 +344,29 @@ public static class HardwareWorkerServer
                 {
                     bool en = req?["enabled"]?.GetValue<bool>() ?? true;
                     int[] duties;
+                    int[] gpuDuties;
                     FrostCoreConfig cfgRef;
                     double cTemp, gTemp;
                     lock (state.Sync)
                     {
                         duties = req?["duties"]?.Deserialize<int[]>() ?? state.Config.FanCurveDuties;
+                        gpuDuties = req?["gpuDuties"]?.Deserialize<int[]>() ?? state.Config.GpuFanCurveDuties;
                         state.Config.CustomFanCurveEnabled = en;
                         state.Config.FanControlMode = en ? "curve" : "auto";
                         state.Config.FanCurveDuties = duties;
+                        state.Config.GpuFanCurveDuties = gpuDuties;
                         cfgRef = state.Config;
                         cTemp = state.LatestCpuTempC;
                         gTemp = state.LatestGpuTempC;
                     }
-                    var (ok, message) = fans.ApplyCustomCurve(en, duties, cfgRef, cTemp, gTemp);
-                    return JsonSerializer.Serialize(new { ok, message });
+                    var (ok, message) = fans.ApplyCustomCurve(en, duties, gpuDuties, cfgRef, cTemp, gTemp);
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok,
+                        message,
+                        cpuPct = cfgRef.ManualCpuFanPercent,
+                        gpuPct = cfgRef.ManualGpuFanPercent
+                    });
                 }
 
                 case "applyManualFan":

@@ -197,7 +197,7 @@ public partial class MainWindow : Window
                     else
                     {
                         bool curveEn = !string.Equals(_config.FanControlMode, "auto", StringComparison.OrdinalIgnoreCase) && _config.CustomFanCurveEnabled;
-                        await _worker.SendAsync(new { op = "applyFanCurve", enabled = curveEn, duties = _config.FanCurveDuties });
+                        await _worker.SendAsync(new { op = "applyFanCurve", enabled = curveEn, duties = _config.FanCurveDuties, gpuDuties = _config.GpuFanCurveDuties });
                     }
                 }
             }
@@ -386,17 +386,25 @@ public partial class MainWindow : Window
                 {
                     bool enabled = msg?["enabled"]?.GetValue<bool>() ?? true;
                     JsonArray? arr = msg?["duties"]?.AsArray();
+                    JsonArray? gArr = msg?["gpuDuties"]?.AsArray();
                     int[] duties = arr is { Count: 5 }
                         ? arr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
                         : _config.FanCurveDuties;
+                    int[] gpuDuties = gArr is { Count: 5 }
+                        ? gArr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
+                        : _config.GpuFanCurveDuties;
                     _config.CustomFanCurveEnabled = enabled;
                     _config.FanControlMode = enabled ? "curve" : "auto";
                     _config.FanCurveDuties = duties;
+                    _config.GpuFanCurveDuties = gpuDuties;
                     ConfigStore.Save(_config);
 
                     if (_worker.IsConnected)
                     {
-                        JsonNode? r = await _worker.SendAsync(new { op = "applyFanCurve", enabled, duties });
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyFanCurve", enabled, duties, gpuDuties });
+                        if (r?["cpuPct"] is JsonNode cN) _config.ManualCpuFanPercent = cN.GetValue<int>();
+                        if (r?["gpuPct"] is JsonNode gN) _config.ManualGpuFanPercent = gN.GetValue<int>();
+                        ConfigStore.Save(_config);
                         SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
                     }
                     else
@@ -545,6 +553,7 @@ public partial class MainWindow : Window
                     _config.FanControlMode = "curve";
                     _config.CustomFanCurveEnabled = true;
                     _config.FanCurveDuties = [34, 48, 66, 84, 100];
+                    _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
                     _config.AutoStartWithWindows = keepAutoStart;
                     _config.StartMinimizedToTray = keepTray;
                     ConfigStore.Save(_config);
@@ -608,10 +617,9 @@ public partial class MainWindow : Window
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
                 _config.FanCurveDuties = [24, 34, 48, 68, 100];
+                _config.GpuFanCurveDuties = [24, 36, 52, 72, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 150);
-                if (_worker.IsConnected)
-                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
-                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 低噪静音风道曲线即刻生效");
+                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz + 双风扇静音曲线已接管（手动滑块已自动归位）");
                 break;
 
             case "apex":
@@ -621,10 +629,9 @@ public partial class MainWindow : Window
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
                 _config.FanCurveDuties = [50, 68, 86, 96, 100];
+                _config.GpuFanCurveDuties = [52, 72, 88, 96, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 0);
-                if (_worker.IsConnected)
-                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
-                SendToast(true, "已切换至【极速模式】：全核满睿频 + 激进瞬态风道曲线即刻拉升");
+                SendToast(true, "已切换至【极速模式】：全核满睿频 + 双风扇激进曲线已拉升（手动滑块已自动归位）");
                 break;
 
             default:
@@ -634,11 +641,23 @@ public partial class MainWindow : Window
                 _config.FanControlMode = "curve";
                 _config.CustomFanCurveEnabled = true;
                 _config.FanCurveDuties = [34, 48, 66, 84, 100];
+                _config.GpuFanCurveDuties = [34, 50, 70, 88, 100];
                 PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 51);
-                if (_worker.IsConnected)
-                    await _worker.SendAsync(new { op = "applyFanCurve", enabled = true, duties = _config.FanCurveDuties });
-                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 前馈响应风道已联动");
+                SendToast(true, "已切换至【冰核均衡】：3.50~4.10 GHz 甜点区间 + 双风扇温控曲线已归位");
                 break;
+        }
+
+        if (_worker.IsConnected)
+        {
+            JsonNode? r = await _worker.SendAsync(new
+            {
+                op = "applyFanCurve",
+                enabled = true,
+                duties = _config.FanCurveDuties,
+                gpuDuties = _config.GpuFanCurveDuties
+            });
+            if (r?["cpuPct"] is JsonNode cN) _config.ManualCpuFanPercent = cN.GetValue<int>();
+            if (r?["gpuPct"] is JsonNode gN) _config.ManualGpuFanPercent = gN.GetValue<int>();
         }
         ConfigStore.Save(_config);
     }
