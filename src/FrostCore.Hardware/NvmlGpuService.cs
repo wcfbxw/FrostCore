@@ -362,7 +362,7 @@ public sealed class NvmlGpuService : IDisposable
         if (cfg.GpuTempLimitEnabled) parts.Add($"温度墙 {cfg.GpuTargetTempC}°C");
 
         if (parts.Count == 0)
-            return (true, "未勾选任何显卡限制项，已保持出厂默认状态");
+            return (true, "显卡配置已应用：已恢复出厂默认状态 (+0MHz · 默认最高功耗)");
 
         return (ocOk || pwrOk, $"已应用勾选显卡配置：{string.Join(" · ", parts)}");
     }

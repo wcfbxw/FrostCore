@@ -353,7 +353,7 @@
           <button class="prof-btn" id="m-apex" onclick="sendPreset('apex')">极速</button>
         </div>
 
-        <button class="jet-btn" id="btn-jet" onclick="manualHoldUntilMs=0;postCmd({cmd:'toggleMaxCool'})">
+        <button class="jet-btn" id="btn-jet" onclick="postCmd({cmd:'toggleMaxCool'})">
           <svg id="jet-rotor" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
             <path d="M12 12c0-3 2.5-5 5-5s5 2 5 5M12 12c3 0 5 2.5 5 5s-2 5-5 5M12 12c0 3-2.5 5-5 5s-5-2-5-5M12 12c-3 0-5-2.5-5-5s2-5 5-5"/>
           </svg>
@@ -363,7 +363,7 @@
         <div class="win-controls">
           <button class="win-btn" title="最小化" onclick="postCmd({cmd:'windowControl',action:'min'})">&#8212;</button>
           <button class="win-btn" title="最大化/还原" onclick="postCmd({cmd:'windowControl',action:'max'})">&#9633;</button>
-          <button class="win-btn close" title="最小化到系统托盘" onclick="postCmd({cmd:'windowControl',action:'tray'})">&#10005;</button>
+          <button class="win-btn close" title="最小化到系统托盘" onclick="closeToTray()">&#10005;</button>
         </div>
       </div>
     </header>
@@ -552,7 +552,7 @@
                 <span style="color:var(--ink-mid)">最低驻留频率 (插电模式)</span>
                 <span id="cpu-min-val" class="mono" style="font-weight:700">3.50 GHz</span>
               </div>
-              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="3.5" oninput="syncCpuUi()" class="fader" />
+              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="3.5" oninput="onCpuDraftChange()" class="fader" />
             </div>
 
             <div>
@@ -560,7 +560,7 @@
                 <span style="color:var(--ink-mid)">最高睿频封顶 (插电 &amp; 电池)</span>
                 <span id="cpu-max-val" class="mono" style="font-weight:700">4.10 GHz</span>
               </div>
-              <input id="in-cpu-max" type="range" min="1.6" max="4.5" step="0.1" value="4.1" oninput="syncCpuUi()" class="fader" />
+              <input id="in-cpu-max" type="range" min="1.6" max="4.5" step="0.1" value="4.1" oninput="onCpuDraftChange()" class="fader" />
             </div>
           </div>
 
@@ -592,7 +592,7 @@
                 <span style="color:var(--ink-mid)">偏移调节 (向左降压降温 / 向右超频补压)</span>
                 <span class="mono" style="color:var(--ink-low)">步进 5 mV</span>
               </div>
-              <input id="in-cpu-uv" type="range" min="-150" max="50" step="5" value="-75" oninput="syncCpuUi()" class="fader" />
+              <input id="in-cpu-uv" type="range" min="-150" max="50" step="5" value="-75" oninput="onCpuDraftChange()" class="fader" />
             </div>
 
             <div class="well row-between" style="padding:11px 13px;font-size:12px">
@@ -613,25 +613,26 @@
                 <span style="color:var(--ink-mid)">长时持续功耗上限 (PL1)</span>
                 <span id="cpu-pl1-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
               </div>
-              <input id="in-cpu-pl1" type="range" min="35" max="155" step="5" value="155" oninput="syncCpuUi()" class="fader" />
+              <input id="in-cpu-pl1" type="range" min="35" max="155" step="5" value="155" oninput="onCpuDraftChange()" class="fader" />
             </div>
             <div>
               <div class="row-between" style="font-size:12px;margin-bottom:7px">
                 <span style="color:var(--ink-mid)">短时爆发功耗上限 (PL2)</span>
                 <span id="cpu-pl2-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
               </div>
-              <input id="in-cpu-pl2" type="range" min="45" max="155" step="5" value="155" oninput="syncCpuUi()" class="fader" />
+              <input id="in-cpu-pl2" type="range" min="45" max="155" step="5" value="155" oninput="onCpuDraftChange()" class="fader" />
             </div>
           </div>
 
-          <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;flex-wrap:wrap">
+          <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;flex-wrap:wrap;gap:10px">
             <div style="display:flex;align-items:center;gap:10px">
-              <div id="tog-autoboot" class="hw-toggle" onclick="toggleAutoBoot()"></div>
+              <div id="tog-autoboot" class="hw-toggle" onclick="toggleAutoBootDraft('tog-autoboot')"></div>
               <span style="font-size:12px;color:var(--ink-mid)">启动时自动应用当前配置 (受 60 秒 boot.lock 崩溃熔断保护)</span>
             </div>
             <div style="display:flex;gap:9px">
               <button class="btn-ghost" id="btn-pulse" onclick="postCmd({cmd:'togglePulseTest'})">2分钟高低载脉冲快测</button>
-              <button class="btn-primary" onclick="submitCpuTuning()">立即应用配置</button>
+              <button class="btn-ghost" onclick="resetCpuDraft()">恢复默认</button>
+              <button id="btn-apply-cpu" class="btn-primary" onclick="submitCpuTuning()">应用配置</button>
             </div>
           </div>
         </div>
@@ -698,9 +699,9 @@
             </div>
 
             <div style="display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px">
-              <button class="btn-ghost" onclick="resetGpuTuning()">恢复默认</button>
+              <button class="btn-ghost" onclick="resetGpuDraft()">恢复默认</button>
               <button class="btn-ghost" onclick="loadGpuSweetSpot()">甜点预设</button>
-              <button class="btn-primary" onclick="submitGpuTuning()">应用已勾选</button>
+              <button id="btn-apply-gpu" class="btn-primary" onclick="submitGpuTuning()">应用配置</button>
             </div>
           </div>
 
@@ -829,12 +830,15 @@
           </div>
 
           <div class="well" style="padding:8px">
-            <canvas id="splineFanCanvas" height="236" style="width:100%;display:block;cursor:ns-resize"></canvas>
+            <canvas id="splineFanCanvas" height="220" style="width:100%;display:block;cursor:ns-resize"></canvas>
           </div>
 
-          <div class="row-between mono" style="font-size:11px;color:var(--ink-low)">
-            <span>选择右上角 CPU / GPU 后拖动对应锚点调速</span>
-            <span>≥90°C CPU / ≥85°C GPU 强制满速保护</span>
+          <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:10px;gap:10px;flex-wrap:wrap">
+            <span class="mono" style="font-size:11px;color:var(--ink-low)">选择右上角 CPU / GPU 后拖动锚点调速 · ≥90°C CPU / ≥85°C GPU 强制满速保护</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn-ghost" onclick="resetThermalDraft()">恢复默认</button>
+              <button id="btn-apply-thermal" class="btn-primary" onclick="submitThermalSettings()">应用配置</button>
+            </div>
           </div>
         </div>
       </section>
@@ -891,34 +895,37 @@
           <div id="kb-zone-pickers" class="grid-3 hidden">
             <label class="well row-between" style="padding:10px 12px;cursor:pointer">
               <span>左区 (WASD)</span>
-              <input type="color" id="sw-l" value="#7ce7ff" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+              <input type="color" id="sw-l" value="#7ce7ff" oninput="onZoneColorDraft()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
             </label>
             <label class="well row-between" style="padding:10px 12px;cursor:pointer">
               <span>中区 (主键区)</span>
-              <input type="color" id="sw-m" value="#e2e8f0" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+              <input type="color" id="sw-m" value="#e2e8f0" oninput="onZoneColorDraft()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
             </label>
             <label class="well row-between" style="padding:10px 12px;cursor:pointer">
               <span>右区 (数字区)</span>
-              <input type="color" id="sw-r" value="#32d74b" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+              <input type="color" id="sw-r" value="#32d74b" oninput="onZoneColorDraft()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
             </label>
           </div>
 
           <div class="row-between" style="flex-wrap:wrap;gap:14px">
             <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:9px">
-                <div id="tog-kb-idle" class="hw-toggle on" onclick="this.classList.toggle('on')"></div>
+                <div id="tog-kb-idle" class="hw-toggle on" onclick="toggleDraftSwitch(this)"></div>
                 <span style="font-size:12px;color:var(--ink-mid)">键鼠闲置 3 分钟自动熄灯，碰键秒亮</span>
               </div>
               <div style="display:flex;align-items:center;gap:9px">
-                <div id="tog-kb-bat" class="hw-toggle on" onclick="this.classList.toggle('on')"></div>
+                <div id="tog-kb-bat" class="hw-toggle on" onclick="toggleDraftSwitch(this)"></div>
                 <span style="font-size:12px;color:var(--ink-mid)">电池供电自动关灯</span>
               </div>
               <div style="display:flex;align-items:center;gap:9px;min-width:165px">
                 <span style="font-size:12px;color:var(--ink-mid)">亮度</span>
-                <input id="in-kb-brt" type="range" min="10" max="100" step="5" value="85" class="fader" />
+                <input id="in-kb-brt" type="range" min="10" max="100" step="5" value="85" oninput="markDirty()" class="fader" />
               </div>
             </div>
-            <button class="btn-primary" onclick="submitLighting()">应用背光配置</button>
+            <div style="display:flex;gap:8px">
+              <button class="btn-ghost" onclick="resetLightingDraft()">恢复默认</button>
+              <button id="btn-apply-matrix" class="btn-primary" onclick="submitLighting()">应用配置</button>
+            </div>
           </div>
         </div>
       </section>
@@ -942,7 +949,7 @@
                 <div style="font-size:13px;font-weight:700;color:#fff">开机自动启动 FrostCore 冰核</div>
                 <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">通过 Windows 任务计划注册双通道免 UAC 自启（开机零弹窗直连 Ring-0 风扇与硬件守护，插电与电池开机均生效）</div>
               </div>
-              <div id="tog-autostart" class="hw-toggle" onclick="toggleWinAutoStart()"></div>
+              <div id="tog-autostart" class="hw-toggle" onclick="toggleDraftSwitch(this)"></div>
             </div>
 
             <div class="well row-between" style="padding:13px 14px">
@@ -950,7 +957,7 @@
                 <div style="font-size:13px;font-weight:700;color:#fff">自启时静默驻留到系统托盘</div>
                 <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">开机自动缩入右下角托盘 FC 图标后台守护，不弹窗打扰桌面；单击托盘图标即可秒开主界面</div>
               </div>
-              <div id="tog-starttray" class="hw-toggle on" onclick="toggleStartMinimized()"></div>
+              <div id="tog-starttray" class="hw-toggle on" onclick="toggleDraftSwitch(this)"></div>
             </div>
 
             <div class="well row-between" style="padding:13px 14px">
@@ -958,7 +965,7 @@
                 <div style="font-size:13px;font-weight:700;color:#fff">启动时自动恢复全套硬件调校与风道</div>
                 <div style="font-size:11.5px;color:var(--ink-low);margin-top:3px;line-height:1.45">开机自动应用保存的 CPU 频率/电压、显卡功耗墙及风扇控制模式，受 60 秒 boot.lock 蓝屏防砖熔断器保护</div>
               </div>
-              <div id="tog-autoboot-set" class="hw-toggle" onclick="toggleAutoBoot()"></div>
+              <div id="tog-autoboot-set" class="hw-toggle" onclick="toggleAutoBootDraft('tog-autoboot-set')"></div>
             </div>
           </div>
 
@@ -979,10 +986,10 @@
                   <span id="set-poll-lbl" class="mono" style="font-size:12px;color:var(--cryo)">600 ms</span>
                 </div>
                 <div class="prof-group" style="display:grid;grid-template-columns:repeat(4,1fr)">
-                  <button class="prof-btn" id="poll-400" onclick="changePollingMs(400)">极速 400ms</button>
-                  <button class="prof-btn active" id="poll-600" onclick="changePollingMs(600)">推荐 600ms</button>
-                  <button class="prof-btn" id="poll-1000" onclick="changePollingMs(1000)">标准 1.0s</button>
-                  <button class="prof-btn" id="poll-2000" onclick="changePollingMs(2000)">低耗 2.0s</button>
+                  <button class="prof-btn" id="poll-400" onclick="changePollingMsDraft(400)">极速 400ms</button>
+                  <button class="prof-btn active" id="poll-600" onclick="changePollingMsDraft(600)">推荐 600ms</button>
+                  <button class="prof-btn" id="poll-1000" onclick="changePollingMsDraft(1000)">标准 1.0s</button>
+                  <button class="prof-btn" id="poll-2000" onclick="changePollingMsDraft(2000)">低耗 2.0s</button>
                 </div>
                 <div style="font-size:11.5px;color:var(--ink-low)">隐藏至系统托盘时自动降频至 2.5s 极低占用模式；后台 Ring-0 风道温控始终保持 500ms 瞬态守护。</div>
               </div>
@@ -997,7 +1004,10 @@
 
             <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;gap:10px;flex-wrap:wrap">
               <button class="btn-ghost" onclick="postCmd({cmd:'openConfigDir'})">打开本地配置目录</button>
-              <button class="btn-ghost" onclick="postCmd({cmd:'resetSafeDefaults'})">恢复安全均衡默认</button>
+              <div style="display:flex;gap:8px">
+                <button class="btn-ghost" onclick="resetSettingsDraft()">恢复默认</button>
+                <button id="btn-apply-settings" class="btn-primary" onclick="submitSystemSettings()">应用配置</button>
+              </div>
             </div>
           </div>
 
@@ -1039,16 +1049,51 @@
     let gpuFanOffset = 0;
     let curveEditTarget = 'cpu'; // strictly 'cpu' | 'gpu'
     let dragFanIdx = -1;
-    let manualHoldUntilMs = 0;
     let sweetCurve = false;
     let kbMode = 'thermal';
     let firstConfigSynced = false;
     let lastElevated = true;
+    let activeTab = 'telemetry';
+    let committedCfg = null;
+    let committedSnap = null;
+    let isPageDirty = false;
+    let pendingApplyUntilMs = 0;
+    let draftPollMs = 600;
 
     function postCmd(obj) {
       if (window.chrome && window.chrome.webview) {
         window.chrome.webview.postMessage(obj);
       }
+    }
+
+    function updateDirtyButtonsUi() {
+      ['cpu', 'gpu', 'thermal', 'matrix', 'settings'].forEach(t => {
+        const btn = document.getElementById('btn-apply-' + t);
+        if (!btn) return;
+        if (isPageDirty && activeTab === t) {
+          btn.textContent = '应用配置 ●';
+          btn.style.boxShadow = '0 0 14px rgba(124, 231, 255, 0.35)';
+        } else {
+          btn.textContent = '应用配置';
+          btn.style.boxShadow = '';
+        }
+      });
+    }
+
+    function markDirty(hint) {
+      isPageDirty = true;
+      updateDirtyButtonsUi();
+      const el = document.getElementById('ftr-toast');
+      if (el) {
+        el.textContent = hint || '当前页设置已修改（需点击【应用配置】生效，切换页面将自动恢复）';
+        el.style.color = '#ffb020';
+      }
+    }
+
+    function clearDirtyForSubmit() {
+      isPageDirty = false;
+      pendingApplyUntilMs = Date.now() + 8000;
+      updateDirtyButtonsUi();
     }
 
     // Frameless window drag & double-click maximize
@@ -1058,6 +1103,18 @@
     });
 
     function setTab(name) {
+      if (name !== activeTab && isPageDirty && committedCfg) {
+        isPageDirty = false;
+        pendingApplyUntilMs = 0;
+        syncAllFormsFromCommitted();
+        const el = document.getElementById('ftr-toast');
+        if (el) {
+          el.textContent = '未点击应用，已自动恢复为上次生效的设置';
+          el.style.color = '#ffb020';
+        }
+      }
+      activeTab = name;
+      updateDirtyButtonsUi();
       ['telemetry','cpu','gpu','thermal','matrix','settings'].forEach(t => {
         document.getElementById('view-' + t).classList.toggle('hidden', t !== name);
         document.getElementById('tab-' + t).classList.toggle('active', t === name);
@@ -1072,8 +1129,18 @@
     }
 
     function sendPreset(mode) {
-      manualHoldUntilMs = 0;
+      clearDirtyForSubmit();
       postCmd({ cmd: 'setPreset', mode });
+    }
+
+    function closeToTray() {
+      if (isPageDirty && committedCfg) {
+        isPageDirty = false;
+        pendingApplyUntilMs = 0;
+        syncAllFormsFromCommitted();
+        updateDirtyButtonsUi();
+      }
+      postCmd({ cmd: 'windowControl', action: 'tray' });
     }
 
     // Receive live C# hardware telemetry
@@ -1082,6 +1149,7 @@
         const msg = ev.data;
         if (!msg) return;
         if (msg.type === 'toast') {
+          pendingApplyUntilMs = 0;
           const el = document.getElementById('ftr-toast');
           el.textContent = msg.message;
           el.style.color = msg.ok ? '#7ce7ff' : '#ffb020';
@@ -1239,64 +1307,22 @@
         document.getElementById('in-g-pwr').max = gpuMaxLimitW;
       }
 
-      // Sync Sliders once on first telemetry arrival
-      if (!firstConfigSynced) {
+      committedSnap = s;
+      committedCfg = JSON.parse(JSON.stringify(cfg));
+
+      // Sync all configurable page controls ONLY when current page has no unapplied draft edits
+      if (!firstConfigSynced || (!isPageDirty && Date.now() > pendingApplyUntilMs && dragFanIdx < 0)) {
         firstConfigSynced = true;
-        document.getElementById('in-cpu-min').max = maxTurboGhz;
-        document.getElementById('in-cpu-max').max = maxTurboGhz;
-        document.getElementById('in-cpu-min').value = s.cpu.lockedMinFreqGhz;
-        document.getElementById('in-cpu-max').value = s.cpu.lockedMaxFreqGhz;
-        document.getElementById('in-cpu-uv').value = s.cpu.activeVoltageOffsetMv;
-        document.getElementById('tog-autoboot').classList.toggle('on', !!cfg.autoApplyOnBoot);
-        document.getElementById('in-g-core').value = cfg.gpuCoreOffsetMhz || 0;
-        document.getElementById('in-g-mem').value = cfg.gpuMemOffsetMhz || 0;
-        if (cfg.gpuTargetPowerWatts > 40) document.getElementById('in-g-pwr').value = cfg.gpuTargetPowerWatts;
-        else document.getElementById('in-g-pwr').value = gpuMaxLimitW;
-        document.getElementById('in-g-tmp').value = cfg.gpuTargetTempC || 78;
-        setGpuOptState('core', !!cfg.gpuCoreOffsetEnabled);
-        setGpuOptState('mem', !!cfg.gpuMemOffsetEnabled);
-        setGpuOptState('pwr', !!cfg.gpuPowerLimitEnabled);
-        setGpuOptState('tmp', !!cfg.gpuTempLimitEnabled);
-        if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
-        if (cfg.gpuFanCurveDuties && cfg.gpuFanCurveDuties.length === 5) gpuFanPts = cfg.gpuFanCurveDuties.slice();
-        kbMode = cfg.lightingMode || 'thermal';
-        document.getElementById('sw-l').value = cfg.zoneLeftHex || '#7ce7ff';
-        document.getElementById('sw-m').value = cfg.zoneMidHex || '#e2e8f0';
-        document.getElementById('sw-r').value = cfg.zoneRightHex || '#32d74b';
-        document.getElementById('in-kb-brt').value = cfg.brightnessPercent || 85;
-        syncCpuUi();
-        syncGpuUi();
-        updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
-      } else if (dragFanIdx < 0) {
-        if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
-        if (cfg.gpuFanCurveDuties && cfg.gpuFanCurveDuties.length === 5) gpuFanPts = cfg.gpuFanCurveDuties.slice();
+        syncAllFormsFromCommitted();
       }
 
-      // Sync CPU & GPU Offset Pill Selectors
-      cpuFanOffset = cfg.cpuFanOffsetPercent || 0;
-      gpuFanOffset = cfg.gpuFanOffsetPercent || 0;
-      syncOffsetPillUi();
-
-      // Live sync System Settings (Tab 06 & Tab 02 boot switches)
-      const autoStartOn = !!cfg.autoStartWithWindows;
-      const startMinOn = cfg.startMinimizedToTray !== false;
-      const autoApplyOn = !!cfg.autoApplyOnBoot;
-      document.getElementById('tog-autostart').classList.toggle('on', autoStartOn);
-      document.getElementById('tog-starttray').classList.toggle('on', startMinOn);
-      document.getElementById('tog-autoboot').classList.toggle('on', autoApplyOn);
-      document.getElementById('tog-autoboot-set').classList.toggle('on', autoApplyOn);
-
+      // Live OS Task Scheduler status & System diagnostics (read-only indicators)
+      const autoStartReg = !!cfg.autoStartWithWindows;
       const badge = document.getElementById('set-task-badge');
-      badge.textContent = autoStartOn ? 'TASK REGISTERED · 免弹窗已激活' : '未开启自启';
-      badge.style.color = autoStartOn ? '#32d74b' : '#9aa3b5';
-      badge.style.background = autoStartOn ? 'rgba(50,215,75,0.12)' : 'rgba(255,255,255,0.05)';
+      badge.textContent = autoStartReg ? 'TASK REGISTERED · 免弹窗已激活' : '未开启自启';
+      badge.style.color = autoStartReg ? '#32d74b' : '#9aa3b5';
+      badge.style.background = autoStartReg ? 'rgba(50,215,75,0.12)' : 'rgba(255,255,255,0.05)';
 
-      const pollMs = cfg.pollingIntervalMs || 600;
-      document.getElementById('set-poll-lbl').textContent = `${pollMs} ms`;
-      [400, 600, 1000, 2000].forEach(ms => {
-        const b = document.getElementById('poll-' + ms);
-        if (b) b.classList.toggle('active', ms === pollMs);
-      });
       document.getElementById('set-elev-txt').textContent = s.isElevated ? 'Ring-0 守护已连接' : '标准受限模式';
       document.getElementById('set-elev-txt').style.color = s.isElevated ? '#32d74b' : '#ffb020';
       document.getElementById('set-guard-txt').textContent = s.health.crashGuardTrippedLastBoot ? '上次异常已自动熔断保护' : 'BOOT.LOCK 正常就绪';
@@ -1453,7 +1479,73 @@
       drawScope();
     });
 
-    // CPU Page UI Sync & Submit
+    // Unified Form Restoration from Last Committed Config
+    function syncPollingPillUi(ms) {
+      document.getElementById('set-poll-lbl').textContent = `${ms} ms`;
+      [400, 600, 1000, 2000].forEach(v => {
+        const b = document.getElementById('poll-' + v);
+        if (b) b.classList.toggle('active', v === ms);
+      });
+    }
+
+    function syncAllFormsFromCommitted() {
+      const cfg = committedCfg;
+      const s = committedSnap;
+      if (!cfg || !s) return;
+
+      // Tab 02: CPU Tuning
+      document.getElementById('in-cpu-min').max = maxTurboGhz;
+      document.getElementById('in-cpu-max').max = maxTurboGhz;
+      document.getElementById('in-cpu-min').value = cfg.acMinFreqGhz > 0 ? cfg.acMinFreqGhz : s.cpu.lockedMinFreqGhz;
+      document.getElementById('in-cpu-max').value = cfg.acMaxFreqGhz > 0 ? cfg.acMaxFreqGhz : s.cpu.lockedMaxFreqGhz;
+      document.getElementById('in-cpu-uv').value = (typeof cfg.cpuVoltageOffsetMv === 'number') ? cfg.cpuVoltageOffsetMv : s.cpu.activeVoltageOffsetMv;
+      document.getElementById('in-cpu-pl1').value = (cfg.cpuPl1Watts > 0 && cfg.cpuPl1Watts < 155) ? Math.round(cfg.cpuPl1Watts) : 155;
+      document.getElementById('in-cpu-pl2').value = (cfg.cpuPl2Watts > 0 && cfg.cpuPl2Watts < 155) ? Math.round(cfg.cpuPl2Watts) : 155;
+      document.getElementById('tog-autoboot').classList.toggle('on', !!cfg.autoApplyOnBoot);
+      syncCpuUi();
+
+      // Tab 03: GPU Tuning
+      document.getElementById('in-g-core').value = cfg.gpuCoreOffsetMhz || 0;
+      document.getElementById('in-g-mem').value = cfg.gpuMemOffsetMhz || 0;
+      document.getElementById('in-g-pwr').value = (cfg.gpuTargetPowerWatts > 40) ? Math.min(gpuMaxLimitW, Math.round(cfg.gpuTargetPowerWatts)) : gpuMaxLimitW;
+      document.getElementById('in-g-tmp').value = cfg.gpuTargetTempC || 78;
+      setGpuOptState('core', !!cfg.gpuCoreOffsetEnabled);
+      setGpuOptState('mem', !!cfg.gpuMemOffsetEnabled);
+      setGpuOptState('pwr', !!cfg.gpuPowerLimitEnabled);
+      setGpuOptState('tmp', !!cfg.gpuTempLimitEnabled);
+      sweetCurve = false;
+      syncGpuUi();
+
+      // Tab 04: Thermal Curves & Offsets
+      if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
+      if (cfg.gpuFanCurveDuties && cfg.gpuFanCurveDuties.length === 5) gpuFanPts = cfg.gpuFanCurveDuties.slice();
+      cpuFanOffset = cfg.cpuFanOffsetPercent || 0;
+      gpuFanOffset = cfg.gpuFanOffsetPercent || 0;
+      syncOffsetPillUi();
+      if (!document.getElementById('view-thermal').classList.contains('hidden')) drawSplineFan();
+
+      // Tab 05: Keyboard Backlight Matrix
+      kbMode = cfg.lightingMode || 'thermal';
+      ['thermal', 'zone', 'off'].forEach(k => document.getElementById('kbm-' + k).classList.toggle('active', k === kbMode));
+      document.getElementById('kb-thermal-bar').classList.toggle('hidden', kbMode !== 'thermal');
+      document.getElementById('kb-zone-pickers').classList.toggle('hidden', kbMode !== 'zone');
+      document.getElementById('sw-l').value = (cfg.zoneLeftHex || '#7ce7ff').toLowerCase();
+      document.getElementById('sw-m').value = (cfg.zoneMidHex || '#e2e8f0').toLowerCase();
+      document.getElementById('sw-r').value = (cfg.zoneRightHex || '#32d74b').toLowerCase();
+      document.getElementById('in-kb-brt').value = cfg.brightnessPercent || 85;
+      document.getElementById('tog-kb-idle').classList.toggle('on', cfg.autoOffOnIdle !== false);
+      document.getElementById('tog-kb-bat').classList.toggle('on', cfg.autoOffOnBattery !== false);
+      updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+
+      // Tab 06: System Settings
+      document.getElementById('tog-autostart').classList.toggle('on', !!cfg.autoStartWithWindows);
+      document.getElementById('tog-starttray').classList.toggle('on', cfg.startMinimizedToTray !== false);
+      document.getElementById('tog-autoboot-set').classList.toggle('on', !!cfg.autoApplyOnBoot);
+      draftPollMs = cfg.pollingIntervalMs || 600;
+      syncPollingPillUi(draftPollMs);
+    }
+
+    // CPU Page UI Sync, Draft & Submit
     function syncCpuUi() {
       let minF = parseFloat(document.getElementById('in-cpu-min').value);
       let maxF = parseFloat(document.getElementById('in-cpu-max').value);
@@ -1487,7 +1579,24 @@
       document.getElementById('cpu-pl2-lbl').textContent = p2 >= 155 ? '无限制 (UNLIMITED)' : `${p2} W`;
     }
 
+    function onCpuDraftChange() {
+      syncCpuUi();
+      markDirty();
+    }
+
+    function resetCpuDraft() {
+      document.getElementById('in-cpu-min').value = Math.min(3.5, maxTurboGhz);
+      document.getElementById('in-cpu-max').value = Math.min(4.1, maxTurboGhz);
+      document.getElementById('in-cpu-uv').value = -75;
+      document.getElementById('in-cpu-pl1').value = 155;
+      document.getElementById('in-cpu-pl2').value = 155;
+      document.getElementById('tog-autoboot').classList.remove('on');
+      syncCpuUi();
+      markDirty('已载入处理器默认参数（请点击【应用配置】生效，切换页面将自动恢复）');
+    }
+
     function submitCpuTuning() {
+      clearDirtyForSubmit();
       const p1 = parseInt(document.getElementById('in-cpu-pl1').value, 10);
       const p2 = parseInt(document.getElementById('in-cpu-pl2').value, 10);
       postCmd({
@@ -1496,40 +1605,46 @@
         maxGhz: parseFloat(document.getElementById('in-cpu-max').value),
         uvMv: parseInt(document.getElementById('in-cpu-uv').value, 10),
         pl1W: p1 >= 155 ? 0 : p1,
-        pl2W: p2 >= 155 ? 0 : p2
+        pl2W: p2 >= 155 ? 0 : p2,
+        autoBoot: document.getElementById('tog-autoboot').classList.contains('on')
       });
     }
 
-    function toggleAutoBoot() {
-      const el = document.getElementById('tog-autoboot');
-      const next = !el.classList.contains('on');
-      el.classList.toggle('on', next);
-      const el2 = document.getElementById('tog-autoboot-set');
-      if (el2) el2.classList.toggle('on', next);
-      postCmd({ cmd: 'setAutoBoot', enabled: next });
+    function toggleDraftSwitch(el) {
+      el.classList.toggle('on');
+      markDirty();
     }
 
-    function toggleWinAutoStart() {
-      const el = document.getElementById('tog-autostart');
-      const next = !el.classList.contains('on');
-      el.classList.toggle('on', next);
-      postCmd({ cmd: 'setAutoStart', enabled: next });
+    function toggleAutoBootDraft(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('on');
+      markDirty();
     }
 
-    function toggleStartMinimized() {
-      const el = document.getElementById('tog-starttray');
-      const next = !el.classList.contains('on');
-      el.classList.toggle('on', next);
-      postCmd({ cmd: 'setStartMinimized', enabled: next });
+    function changePollingMsDraft(ms) {
+      draftPollMs = ms;
+      syncPollingPillUi(ms);
+      markDirty();
     }
 
-    function changePollingMs(ms) {
-      [400, 600, 1000, 2000].forEach(v => {
-        const b = document.getElementById('poll-' + v);
-        if (b) b.classList.toggle('active', v === ms);
+    function resetSettingsDraft() {
+      document.getElementById('tog-autostart').classList.remove('on');
+      document.getElementById('tog-starttray').classList.add('on');
+      document.getElementById('tog-autoboot-set').classList.remove('on');
+      draftPollMs = 600;
+      syncPollingPillUi(600);
+      markDirty('已载入系统默认设置（请点击【应用配置】生效，切换页面将自动恢复）');
+    }
+
+    function submitSystemSettings() {
+      clearDirtyForSubmit();
+      postCmd({
+        cmd: 'applySystemSettings',
+        autoStart: document.getElementById('tog-autostart').classList.contains('on'),
+        startMinimized: document.getElementById('tog-starttray').classList.contains('on'),
+        autoBoot: document.getElementById('tog-autoboot-set').classList.contains('on'),
+        pollingMs: draftPollMs
       });
-      document.getElementById('set-poll-lbl').textContent = `${ms} ms`;
-      postCmd({ cmd: 'setPollingInterval', ms });
     }
 
     // GPU Page Per-Item Checkboxes, Reset Default & V/F Curve
@@ -1548,12 +1663,14 @@
     function toggleGpuOpt(key) {
       setGpuOptState(key, !isGpuOptOn(key));
       syncGpuUi();
+      markDirty();
     }
 
     function onGpuSlider(key) {
       // Automatically check the item when the user drags its slider
       if (!isGpuOptOn(key)) setGpuOptState(key, true);
       syncGpuUi();
+      markDirty();
     }
 
     function syncGpuUi() {
@@ -1598,9 +1715,10 @@
       syncGpuUi();
       sweetCurve = true;
       drawVfCurve();
+      markDirty('已载入甜点预设（请点击【应用配置】生效，切换页面将自动恢复）');
     }
 
-    function resetGpuTuning() {
+    function resetGpuDraft() {
       document.getElementById('in-g-core').value = 0;
       document.getElementById('in-g-mem').value = 0;
       document.getElementById('in-g-pwr').value = gpuMaxLimitW;
@@ -1608,10 +1726,11 @@
       ['core', 'mem', 'pwr', 'tmp'].forEach(k => setGpuOptState(k, false));
       sweetCurve = false;
       syncGpuUi();
-      postCmd({ cmd: 'resetGpu' });
+      markDirty('已载入显卡出厂默认（请点击【应用配置】生效，切换页面将自动恢复）');
     }
 
     function submitGpuTuning() {
+      clearDirtyForSubmit();
       const p = parseInt(document.getElementById('in-g-pwr').value, 10);
       postCmd({
         cmd: 'applyGpu',
@@ -1676,9 +1795,7 @@
       });
     }
 
-    // Strict Single-Selected Curve Studio (CPU or GPU) & Offset Selector
-    let liveCurveDragTimer = 0;
-
+    // Strict Single-Selected Curve Studio (CPU or GPU) & Offset Selector (Draft until Apply)
     function syncOffsetPillUi() {
       const cpuBtns = document.getElementById('off-cpu-group').querySelectorAll('button');
       const gpuBtns = document.getElementById('off-gpu-group').querySelectorAll('button');
@@ -1692,7 +1809,7 @@
       if (which === 'cpu') cpuFanOffset = val;
       else gpuFanOffset = val;
       syncOffsetPillUi();
-      postCmd({ cmd: 'applyFanOffset', cpuOffset: cpuFanOffset, gpuOffset: gpuFanOffset });
+      markDirty();
     }
 
     function setCurveEditTarget(target) {
@@ -1702,8 +1819,25 @@
       drawSplineFan();
     }
 
-    function submitFanCurve(enabled) {
-      postCmd({ cmd: 'applyFanCurve', enabled, duties: fanPts, gpuDuties: gpuFanPts });
+    function resetThermalDraft() {
+      fanPts = [34, 48, 66, 84, 100];
+      gpuFanPts = [34, 50, 70, 88, 100];
+      cpuFanOffset = 0;
+      gpuFanOffset = 0;
+      syncOffsetPillUi();
+      drawSplineFan();
+      markDirty('已载入默认风道曲线与 0% 偏移（请点击【应用配置】生效，切换页面将自动恢复）');
+    }
+
+    function submitThermalSettings() {
+      clearDirtyForSubmit();
+      postCmd({
+        cmd: 'applyThermal',
+        cpuOffset: cpuFanOffset,
+        gpuOffset: gpuFanOffset,
+        duties: fanPts,
+        gpuDuties: gpuFanPts
+      });
     }
 
     function evalCurveJs(temp, temps, duties) {
@@ -1723,7 +1857,7 @@
       if (!c || c.offsetParent === null) return;
       const dpr = window.devicePixelRatio || 1;
       const w = c.parentElement.clientWidth - 16;
-      const h = 236;
+      const h = 220;
       c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px';
       const ctx = c.getContext('2d');
       ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
@@ -1838,21 +1972,17 @@
         if (curveEditTarget === 'gpu') gpuFanPts[dragFanIdx] = v;
         else fanPts[dragFanIdx] = v;
         drawSplineFan();
-        const now = Date.now();
-        if (now - liveCurveDragTimer >= 110) {
-          liveCurveDragTimer = now;
-          submitFanCurve(true);
-        }
+        if (!isPageDirty) markDirty();
       });
       window.addEventListener('mouseup', () => {
         if (dragFanIdx >= 0) {
           dragFanIdx = -1;
-          submitFanCurve(true);
+          markDirty();
         }
       });
     })();
 
-    // Keyboard Deck Visuals & Submit
+    // Keyboard Deck Visuals, Draft & Submit
     function paintDeckZone(id, hex) {
       const box = document.getElementById(id);
       box.style.background = hex === '#000000' ? 'transparent' : `radial-gradient(circle, ${hex}22 0%, transparent 82%)`;
@@ -1868,12 +1998,18 @@
       document.getElementById('kb-thermal-bar').classList.toggle('hidden', m !== 'thermal');
       document.getElementById('kb-zone-pickers').classList.toggle('hidden', m !== 'zone');
       updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+      markDirty();
     }
 
     function previewZones() {
       paintDeckZone('deck-l', document.getElementById('sw-l').value);
       paintDeckZone('deck-m', document.getElementById('sw-m').value);
       paintDeckZone('deck-r', document.getElementById('sw-r').value);
+    }
+
+    function onZoneColorDraft() {
+      previewZones();
+      markDirty();
     }
 
     function updateKbDeckVisual(tempC) {
@@ -1891,7 +2027,23 @@
       paintDeckZone('deck-l', hex); paintDeckZone('deck-m', hex); paintDeckZone('deck-r', hex);
     }
 
+    function resetLightingDraft() {
+      kbMode = 'thermal';
+      ['thermal', 'zone', 'off'].forEach(k => document.getElementById('kbm-' + k).classList.toggle('active', k === 'thermal'));
+      document.getElementById('kb-thermal-bar').classList.remove('hidden');
+      document.getElementById('kb-zone-pickers').classList.add('hidden');
+      document.getElementById('sw-l').value = '#7ce7ff';
+      document.getElementById('sw-m').value = '#e2e8f0';
+      document.getElementById('sw-r').value = '#32d74b';
+      document.getElementById('in-kb-brt').value = 85;
+      document.getElementById('tog-kb-idle').classList.add('on');
+      document.getElementById('tog-kb-bat').classList.add('on');
+      updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+      markDirty('已载入默认温度联动背光（请点击【应用配置】生效，切换页面将自动恢复）');
+    }
+
     function submitLighting() {
+      clearDirtyForSubmit();
       postCmd({
         cmd: 'applyLighting',
         mode: kbMode,

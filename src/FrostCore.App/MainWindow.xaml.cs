@@ -339,6 +339,8 @@ public partial class MainWindow : Window
                     int uv = msg?["uvMv"]?.GetValue<int>() ?? _config.CpuVoltageOffsetMv;
                     double pl1 = msg?["pl1W"]?.GetValue<double>() ?? 0;
                     double pl2 = msg?["pl2W"]?.GetValue<double>() ?? 0;
+                    if (msg?["autoBoot"] is JsonNode abNode)
+                        _config.AutoApplyOnBoot = abNode.GetValue<bool>();
                     await DispatchCpuApplyAsync(minG, maxG, uv, pl1, pl2);
                     await PushTickAsync();
                     break;
@@ -405,6 +407,47 @@ public partial class MainWindow : Window
                     {
                         var (ok, text) = _localFallbackHw.ResetGpuDefaults(_config);
                         SendToast(ok, text);
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applyThermal":
+                {
+                    int cOff = Math.Clamp(msg?["cpuOffset"]?.GetValue<int>() ?? 0, -20, 25);
+                    int gOff = Math.Clamp(msg?["gpuOffset"]?.GetValue<int>() ?? 0, -20, 25);
+                    JsonArray? arr = msg?["duties"]?.AsArray();
+                    JsonArray? gArr = msg?["gpuDuties"]?.AsArray();
+                    int[] duties = arr is { Count: 5 }
+                        ? arr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
+                        : _config.FanCurveDuties;
+                    int[] gpuDuties = gArr is { Count: 5 }
+                        ? gArr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
+                        : _config.GpuFanCurveDuties;
+
+                    _config.FanControlMode = "curve";
+                    _config.CustomFanCurveEnabled = true;
+                    _config.CpuFanOffsetPercent = cOff;
+                    _config.GpuFanOffsetPercent = gOff;
+                    _config.FanCurveDuties = duties;
+                    _config.GpuFanCurveDuties = gpuDuties;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new
+                        {
+                            op = "applyThermal",
+                            cpuOffset = cOff,
+                            gpuOffset = gOff,
+                            duties,
+                            gpuDuties
+                        });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "风道与偏移配置已应用");
+                    }
+                    else
+                    {
+                        SendToast(false, "控制风扇需允许守护进程管理员权限");
                     }
                     await PushTickAsync();
                     break;
@@ -509,6 +552,7 @@ public partial class MainWindow : Window
                     {
                         SendToast(false, "灯效配置已保存；控制键盘背光需允许守护进程管理员权限");
                     }
+                    await PushTickAsync();
                     break;
                 }
 
@@ -516,6 +560,48 @@ public partial class MainWindow : Window
                 {
                     bool ok = await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
                     SendToast(ok, ok ? "已连接管理员 EC 硬件守护引擎，实时风扇与温控已激活" : "未授予管理员权限，风扇转速暂处于受限模式");
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applySystemSettings":
+                {
+                    bool wantAutoStart = msg?["autoStart"]?.GetValue<bool>() ?? _config.AutoStartWithWindows;
+                    bool wantStartMin = msg?["startMinimized"]?.GetValue<bool>() ?? _config.StartMinimizedToTray;
+                    bool wantAutoBoot = msg?["autoBoot"]?.GetValue<bool>() ?? _config.AutoApplyOnBoot;
+                    int wantPollMs = Math.Clamp(msg?["pollingMs"]?.GetValue<int>() ?? _config.PollingIntervalMs, 400, 3000);
+
+                    _config.StartMinimizedToTray = wantStartMin;
+                    _config.AutoApplyOnBoot = wantAutoBoot;
+                    _config.PollingIntervalMs = wantPollMs;
+                    _timer.Interval = TimeSpan.FromMilliseconds(wantPollMs);
+
+                    string toastMsg = $"系统设置已应用 (采样 {wantPollMs}ms)";
+                    bool ok = true;
+
+                    if (wantAutoStart != _config.AutoStartWithWindows)
+                    {
+                        if (!_worker.IsConnected)
+                            await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
+
+                        if (_worker.IsConnected)
+                        {
+                            string exePath = Environment.ProcessPath ?? System.IO.Path.Combine(AppContext.BaseDirectory, "FrostCore.exe");
+                            string userId = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+                            JsonNode? r = await _worker.SendAsync(new { op = "setAutoStart", enabled = wantAutoStart, exePath, userId }, timeoutMs: 6000);
+                            ok = r?["ok"]?.GetValue<bool>() ?? false;
+                            _config.AutoStartWithWindows = r?["registered"]?.GetValue<bool>() ?? AutoStartManager.IsRegistered();
+                            toastMsg = r?["message"]?.GetValue<string>() ?? toastMsg;
+                        }
+                        else
+                        {
+                            ok = false;
+                            toastMsg = "开启免 UAC 开机自启任务计划需要允许管理员权限";
+                        }
+                    }
+
+                    ConfigStore.Save(_config);
+                    SendToast(ok, toastMsg);
                     await PushTickAsync();
                     break;
                 }

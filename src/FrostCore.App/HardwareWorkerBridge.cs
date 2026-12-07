@@ -352,6 +352,36 @@ public static class HardwareWorkerServer
                     }
                 }
 
+                case "applyThermal":
+                {
+                    int cOff = req?["cpuOffset"]?.GetValue<int>() ?? 0;
+                    int gOff = req?["gpuOffset"]?.GetValue<int>() ?? 0;
+                    int[] duties;
+                    int[] gpuDuties;
+                    FrostCoreConfig cfgRef;
+                    double cTemp, gTemp;
+                    lock (state.Sync)
+                    {
+                        duties = req?["duties"]?.Deserialize<int[]>() ?? state.Config.FanCurveDuties;
+                        gpuDuties = req?["gpuDuties"]?.Deserialize<int[]>() ?? state.Config.GpuFanCurveDuties;
+                        state.Config.FanControlMode = "curve";
+                        state.Config.CustomFanCurveEnabled = true;
+                        state.Config.CpuFanOffsetPercent = cOff;
+                        state.Config.GpuFanOffsetPercent = gOff;
+                        state.Config.FanCurveDuties = duties;
+                        state.Config.GpuFanCurveDuties = gpuDuties;
+                        cfgRef = state.Config;
+                        cTemp = state.LatestCpuTempC;
+                        gTemp = state.LatestGpuTempC;
+                    }
+                    _ = fans.ApplyFanOffsets(cOff, gOff, cfgRef, cTemp, gTemp);
+                    var (ok, message) = fans.ApplyCustomCurve(true, duties, gpuDuties, cfgRef, cTemp, gTemp);
+                    string offNote = (cOff != 0 || gOff != 0)
+                        ? $" · 偏移 CPU {(cOff >= 0 ? "+" : "")}{cOff}% / GPU {(gOff >= 0 ? "+" : "")}{gOff}%"
+                        : "";
+                    return JsonSerializer.Serialize(new { ok, message = message + offNote });
+                }
+
                 case "applyFanCurve":
                 {
                     bool en = req?["enabled"]?.GetValue<bool>() ?? true;
