@@ -26,6 +26,9 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string lpString);
+
     private static readonly JsonSerializerOptions JsonCamel = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -40,6 +43,9 @@ public partial class MainWindow : Window
 
     private Forms.NotifyIcon? _trayIcon;
     private System.Drawing.Icon? _generatedIcon;
+    private EventWaitHandle? _showWindowEvent;
+    private RegisteredWaitHandle? _showWindowWaitReg;
+    private uint _wmTaskbarCreated;
     private TelemetrySnapshot? _latestSnapshot;
     private bool _webReady;
     private bool _tickBusy;
@@ -70,6 +76,36 @@ public partial class MainWindow : Window
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         int dark = 1;
         _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+
+        _wmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
+        if (HwndSource.FromHwnd(hwnd) is HwndSource src)
+        {
+            src.AddHook(WndProc);
+        }
+
+        // Listen for re-launch wakeup signals so double-clicking FrostCore always restores & focuses the window
+        try
+        {
+            _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, App.ShowWindowEventName);
+            _showWindowWaitReg = ThreadPool.RegisterWaitForSingleObject(
+                _showWindowEvent,
+                (_, _) => Dispatcher.BeginInvoke(RestoreFromSystemTray),
+                null,
+                -1,
+                false);
+        }
+        catch { }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_wmTaskbarCreated != 0 && (uint)msg == _wmTaskbarCreated && _trayIcon is not null)
+        {
+            // Re-assert tray icon if Explorer restarts
+            _trayIcon.Visible = false;
+            _trayIcon.Visible = true;
+        }
+        return IntPtr.Zero;
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -458,21 +494,30 @@ public partial class MainWindow : Window
 
     private void HideToSystemTray()
     {
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Visible = true;
+        }
+        ShowInTaskbar = false;
         Hide();
         _timer.Interval = TimeSpan.FromMilliseconds(2500);
         if (!_trayHintShown && _trayIcon is not null)
         {
             _trayHintShown = true;
-            _trayIcon.ShowBalloonTip(2000, "FrostCore 冰核仍在后台守护", "双击托盘图标可重新呼出主控台；右键可一键切档或退出。", Forms.ToolTipIcon.None);
+            _trayIcon.ShowBalloonTip(2200, "FrostCore 冰核仍在后台守护", "单击托盘 FC 图标或再次运行启动脚本即可呼出主控台（若被折叠可在任务栏右下角 ^ 箭头内找到）。", Forms.ToolTipIcon.Info);
         }
     }
 
     private async void RestoreFromSystemTray()
     {
+        ShowInTaskbar = true;
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        Topmost = true;
         Activate();
+        Topmost = false;
+        Focus();
         _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 500, 3000));
         await PushTickAsync();
     }
@@ -480,6 +525,12 @@ public partial class MainWindow : Window
     private void InitializeSystemTray()
     {
         _generatedIcon = CreatePrecisionTrayIcon();
+        try
+        {
+            using var iconStream = CreatePrecisionIconStream();
+            Icon = System.Windows.Media.Imaging.BitmapFrame.Create(iconStream);
+        }
+        catch { }
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开 FrostCore 冰核主控台", null, (_, _) => Dispatcher.Invoke(RestoreFromSystemTray));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -503,7 +554,12 @@ public partial class MainWindow : Window
             Visible = true,
             ContextMenuStrip = menu
         };
-        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromSystemTray);
+        _trayIcon.MouseClick += (_, args) =>
+        {
+            if (args.Button == Forms.MouseButtons.Left)
+                Dispatcher.BeginInvoke(RestoreFromSystemTray);
+        };
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(RestoreFromSystemTray);
     }
 
     private void UpdateTrayTooltip(TelemetrySnapshot s)
@@ -511,31 +567,63 @@ public partial class MainWindow : Window
         if (_trayIcon is null) return;
         try
         {
-            string tip = $"FrostCore | CPU {s.Cpu.PackageTempC:F0}°C {s.Cpu.MaxCoreFreqGhz:F1}G | GPU {s.Gpu.TempC:F0}°C {s.Gpu.PowerWatts:F0}W";
-            if (tip.Length > 60) tip = tip[..60];
+            string fanTxt = s.Fans.CpuFanRpm > 0 ? $" | Fan {s.Fans.CpuFanRpm}/{s.Fans.GpuFanRpm}" : "";
+            string tip = $"FrostCore | CPU {s.Cpu.PackageTempC:F0}°C | GPU {s.Gpu.TempC:F0}°C{fanTxt}";
+            if (tip.Length > 62) tip = tip[..62];
             _trayIcon.Text = tip;
         }
         catch { }
     }
 
-    private static System.Drawing.Icon CreatePrecisionTrayIcon()
+    private static System.IO.MemoryStream CreatePrecisionIconStream()
     {
-        using var bmp = new Bitmap(32, 32);
+        using var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             g.Clear(Color.Transparent);
-            using var bgBrush = new SolidBrush(Color.FromArgb(255, 14, 18, 26));
-            using var borderPen = new Pen(Color.FromArgb(255, 124, 231, 255), 2f);
-            g.FillEllipse(bgBrush, 2, 2, 28, 28);
-            g.DrawEllipse(borderPen, 2, 2, 28, 28);
 
-            using var font = new Font("Consolas", 10.5f, System.Drawing.FontStyle.Bold);
+            using var bgBrush = new SolidBrush(Color.FromArgb(255, 14, 18, 26));
+            using var borderPen = new Pen(Color.FromArgb(255, 124, 231, 255), 2.2f);
+            g.FillEllipse(bgBrush, 1, 1, 29, 29);
+            g.DrawEllipse(borderPen, 1, 1, 29, 29);
+
+            using var font = new Font("Consolas", 11f, System.Drawing.FontStyle.Bold);
             using var textBrush = new SolidBrush(Color.FromArgb(255, 124, 231, 255));
             var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString("FC", font, textBrush, new RectangleF(0, 1, 32, 32), sf);
         }
-        return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+
+        using var pngMs = new System.IO.MemoryStream();
+        bmp.Save(pngMs, System.Drawing.Imaging.ImageFormat.Png);
+        byte[] pngBytes = pngMs.ToArray();
+
+        // Wrap PNG payload inside a standard Win32 .ICO container (supported natively by Shell_NotifyIcon on Vista/Win10/Win11)
+        var icoMs = new System.IO.MemoryStream();
+        using (var bw = new System.IO.BinaryWriter(icoMs, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            bw.Write((ushort)0);   // Reserved
+            bw.Write((ushort)1);   // Type 1 = ICO
+            bw.Write((ushort)1);   // Count = 1 image
+            bw.Write((byte)32);    // Width = 32
+            bw.Write((byte)32);    // Height = 32
+            bw.Write((byte)0);     // Palette = 0
+            bw.Write((byte)0);     // Reserved = 0
+            bw.Write((ushort)1);   // Color planes = 1
+            bw.Write((ushort)32);  // Bits per pixel = 32
+            bw.Write(pngBytes.Length); // Size of PNG data
+            bw.Write(22);          // Offset of PNG data (6 + 16 = 22)
+            bw.Write(pngBytes);
+        }
+        icoMs.Position = 0;
+        return icoMs;
+    }
+
+    private static System.Drawing.Icon CreatePrecisionTrayIcon()
+    {
+        using var icoMs = CreatePrecisionIconStream();
+        return new System.Drawing.Icon(icoMs);
     }
 
     private void SendToast(bool ok, string message)
@@ -564,6 +652,8 @@ public partial class MainWindow : Window
     {
         _exitingCleanly = true;
         _timer.Stop();
+        try { _showWindowWaitReg?.Unregister(null); } catch { }
+        try { _showWindowEvent?.Dispose(); } catch { }
         CrashGuardManager.TryClearLock();
         if (_worker.IsConnected)
         {

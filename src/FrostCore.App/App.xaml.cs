@@ -4,6 +4,7 @@ namespace FrostCore.App;
 
 public partial class App : System.Windows.Application
 {
+    public const string ShowWindowEventName = @"Local\FrostCore_UI_ShowWindow_v6";
     private Mutex? _singleInstanceMutex;
 
     protected override async void OnStartup(System.Windows.StartupEventArgs e)
@@ -35,14 +36,19 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, @"Local\FrostCore_UI_SingleInstance_v5", out bool createdNew);
+        _singleInstanceMutex = new Mutex(true, @"Local\FrostCore_UI_SingleInstance_v6", out bool createdNew);
         if (!createdNew)
         {
-            System.Windows.MessageBox.Show(
-                "FrostCore 冰核已在桌面或右下角托盘中运行。",
-                "FrostCore 冰核",
-                System.Windows.MessageBoxButton.OK,
-                System.Windows.MessageBoxImage.Information);
+            // Signal the running UI instance to immediately restore from tray and focus its window!
+            try
+            {
+                using var evt = EventWaitHandle.OpenExisting(ShowWindowEventName);
+                evt.Set();
+            }
+            catch
+            {
+                // Fallback if event isn't ready yet
+            }
             Shutdown();
             return;
         }
