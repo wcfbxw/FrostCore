@@ -344,7 +344,20 @@ public sealed class HardwareTelemetryService : IDisposable
         cfg.GpuTargetPowerWatts = watts;
         cfg.GpuTargetTempC = targetTempC;
         ConfigStore.Save(cfg);
-        return _nvml.ApplyGpuPowerTarget(watts);
+        return _nvml.ApplyGpuTuning(cfg);
+    }
+
+    public (bool ok, string message) ApplyGpuTuning(FrostCoreConfig cfg)
+    {
+        ConfigStore.Save(cfg);
+        return _nvml.ApplyGpuTuning(cfg);
+    }
+
+    public (bool ok, string message) ResetGpuDefaults(FrostCoreConfig cfg)
+    {
+        var res = _nvml.ResetGpuDefaults(cfg);
+        ConfigStore.Save(cfg);
+        return res;
     }
 
     public void StartTransientPulseTest(Action<string> onProgress)

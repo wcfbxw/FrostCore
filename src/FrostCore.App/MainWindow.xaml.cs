@@ -186,9 +186,9 @@ public partial class MainWindow : Window
 
                 if (_worker.IsConnected)
                 {
-                    if (_config.GpuTargetPowerWatts > 0)
+                    if (_config.GpuCoreOffsetEnabled || _config.GpuMemOffsetEnabled || _config.GpuPowerLimitEnabled || _config.GpuTempLimitEnabled)
                     {
-                        await _worker.SendAsync(new { op = "applyGpu", powerW = _config.GpuTargetPowerWatts, tempC = _config.GpuTargetTempC });
+                        await _worker.SendAsync(new { op = "applyGpu", cfg = _config });
                     }
                     if (string.Equals(_config.FanControlMode, "manual", StringComparison.OrdinalIgnoreCase))
                     {
@@ -360,22 +360,50 @@ public partial class MainWindow : Window
 
                 case "applyGpu":
                 {
-                    double pwrW = msg?["powerW"]?.GetValue<double>() ?? 0;
-                    int tempC = msg?["tempC"]?.GetValue<int>() ?? 78;
+                    _config.GpuCoreOffsetEnabled = msg?["coreEnabled"]?.GetValue<bool>() ?? false;
+                    _config.GpuMemOffsetEnabled = msg?["memEnabled"]?.GetValue<bool>() ?? false;
+                    _config.GpuPowerLimitEnabled = msg?["powerEnabled"]?.GetValue<bool>() ?? false;
+                    _config.GpuTempLimitEnabled = msg?["tempEnabled"]?.GetValue<bool>() ?? false;
                     _config.GpuCoreOffsetMhz = msg?["coreOffset"]?.GetValue<int>() ?? 0;
                     _config.GpuMemOffsetMhz = msg?["memOffset"]?.GetValue<int>() ?? 0;
-                    _config.GpuTargetPowerWatts = pwrW;
-                    _config.GpuTargetTempC = tempC;
+                    _config.GpuTargetPowerWatts = msg?["powerW"]?.GetValue<double>() ?? 0;
+                    _config.GpuTargetTempC = msg?["tempC"]?.GetValue<int>() ?? 78;
                     ConfigStore.Save(_config);
 
                     if (_worker.IsConnected)
                     {
-                        JsonNode? r = await _worker.SendAsync(new { op = "applyGpu", powerW = pwrW, tempC });
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyGpu", cfg = _config });
                         SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
                     }
                     else
                     {
-                        var (ok, text) = _localFallbackHw.ApplyGpuPowerTarget(pwrW, tempC, _config);
+                        var (ok, text) = _localFallbackHw.ApplyGpuTuning(_config);
+                        SendToast(ok, text);
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "resetGpu":
+                {
+                    _config.GpuCoreOffsetEnabled = false;
+                    _config.GpuMemOffsetEnabled = false;
+                    _config.GpuPowerLimitEnabled = false;
+                    _config.GpuTempLimitEnabled = false;
+                    _config.GpuCoreOffsetMhz = 0;
+                    _config.GpuMemOffsetMhz = 0;
+                    _config.GpuTargetPowerWatts = 0;
+                    _config.GpuTargetTempC = 78;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "resetGpu" });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        var (ok, text) = _localFallbackHw.ResetGpuDefaults(_config);
                         SendToast(ok, text);
                     }
                     await PushTickAsync();
@@ -571,6 +599,12 @@ public partial class MainWindow : Window
                     _config.PollingIntervalMs = 600;
                     _config.AcMinFreqGhz = 3.50;
                     _config.AcMaxFreqGhz = 4.10;
+                    _config.GpuCoreOffsetEnabled = false;
+                    _config.GpuMemOffsetEnabled = false;
+                    _config.GpuPowerLimitEnabled = false;
+                    _config.GpuTempLimitEnabled = false;
+                    _config.GpuCoreOffsetMhz = 0;
+                    _config.GpuMemOffsetMhz = 0;
                     _config.GpuTargetPowerWatts = 0;
                     _config.GpuTargetTempC = 78;
                     _config.FanControlMode = "curve";
@@ -585,7 +619,7 @@ public partial class MainWindow : Window
                     _timer.Interval = TimeSpan.FromMilliseconds(600);
                     await ApplyPresetModeAsync("frost");
                     if (_worker.IsConnected)
-                        await _worker.SendAsync(new { op = "applyGpu", powerW = 0, tempC = 78 });
+                        await _worker.SendAsync(new { op = "resetGpu" });
                     SendToast(true, "已恢复冰核安全均衡默认参数");
                     await PushTickAsync();
                     break;

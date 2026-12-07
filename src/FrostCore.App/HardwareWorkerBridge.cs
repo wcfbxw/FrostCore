@@ -333,9 +333,21 @@ public static class HardwareWorkerServer
                 {
                     lock (state.Sync)
                     {
-                        double pwr = req?["powerW"]?.GetValue<double>() ?? 0;
-                        int tmp = req?["tempC"]?.GetValue<int>() ?? 78;
-                        var (ok, message) = hardware.ApplyGpuPowerTarget(pwr, tmp, state.Config);
+                        if (req?["cfg"] is JsonNode cfgNode)
+                        {
+                            var incoming = cfgNode.Deserialize<FrostCoreConfig>();
+                            if (incoming is not null) state.Config = incoming;
+                        }
+                        var (ok, message) = hardware.ApplyGpuTuning(state.Config);
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                }
+
+                case "resetGpu":
+                {
+                    lock (state.Sync)
+                    {
+                        var (ok, message) = hardware.ResetGpuDefaults(state.Config);
                         return JsonSerializer.Serialize(new { ok, message });
                     }
                 }

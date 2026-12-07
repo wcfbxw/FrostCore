@@ -22,6 +22,21 @@ public sealed class NvmlGpuService : IDisposable
     private int _idleP0Ticks;
     private int _closedLoopClockCapMhz;
     private bool _directPowerSupported = true;
+    private bool _nvApiReady;
+    private IntPtr _nvApiGpuHandle;
+    private NvApiSetPstates20Delegate? _nvApiSetPstates20;
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiInitDelegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiEnumGpusDelegate([Out] IntPtr[] handles, out uint count);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiSetPstates20Delegate(IntPtr gpuHandle, IntPtr pstatesInfo);
+
+    [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr NvApiQueryInterface(uint interfaceId);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NvmlUtilization
@@ -157,6 +172,7 @@ public sealed class NvmlGpuService : IDisposable
                 _maxMemMhz = (int)maxMem;
 
             _closedLoopClockCapMhz = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+            TryInitializeNvApi();
             _initialized = true;
             return true;
         }
@@ -251,6 +267,130 @@ public sealed class NvmlGpuService : IDisposable
         return false;
     }
 
+    private void TryInitializeNvApi()
+    {
+        if (_nvApiReady) return;
+        try
+        {
+            IntPtr pInit = NvApiQueryInterface(0x0150E828);
+            IntPtr pEnum = NvApiQueryInterface(0xE5AC921F);
+            IntPtr pSet = NvApiQueryInterface(0x0F4DAE6B);
+            if (pInit == IntPtr.Zero || pEnum == IntPtr.Zero || pSet == IntPtr.Zero)
+                return;
+
+            var initFn = Marshal.GetDelegateForFunctionPointer<NvApiInitDelegate>(pInit);
+            if (initFn() != 0) return;
+
+            var enumFn = Marshal.GetDelegateForFunctionPointer<NvApiEnumGpusDelegate>(pEnum);
+            var handles = new IntPtr[64];
+            if (enumFn(handles, out uint count) != 0 || count == 0 || handles[0] == IntPtr.Zero)
+                return;
+
+            _nvApiGpuHandle = handles[0];
+            _nvApiSetPstates20 = Marshal.GetDelegateForFunctionPointer<NvApiSetPstates20Delegate>(pSet);
+            _nvApiReady = true;
+        }
+        catch
+        {
+            _nvApiReady = false;
+        }
+    }
+
+    private bool TryApplyNvApiClockOffsets(int coreOffsetMhz, int memOffsetMhz)
+    {
+        if (!_nvApiReady) TryInitializeNvApi();
+        if (!_nvApiReady || _nvApiSetPstates20 is null || _nvApiGpuHandle == IntPtr.Zero)
+            return false;
+
+        // Verified NV_GPU_PERF_PSTATES20_INFO_V2 layout (ver=2, sizeof=7416)
+        const int StructSize = 7416;
+        IntPtr buf = Marshal.AllocHGlobal(StructSize);
+        try
+        {
+            for (int k = 0; k < StructSize; k += 4)
+                Marshal.WriteInt32(buf, k, 0);
+
+            Marshal.WriteInt32(buf, 0, unchecked((int)((2u << 16) | StructSize))); // version
+            Marshal.WriteInt32(buf, 8, 1);  // numPstates = 1 (P0)
+            Marshal.WriteInt32(buf, 12, 2); // numClocks = 2 (Graphics + Memory)
+            Marshal.WriteInt32(buf, 20, 0); // PState[0].pstateId = P0
+
+            // Clock[0] @ offset 28: Domain 0 (Graphics Core), Type 1 (Range), Delta @ offset 40 (kHz)
+            Marshal.WriteInt32(buf, 28, 0);
+            Marshal.WriteInt32(buf, 32, 1);
+            Marshal.WriteInt32(buf, 40, Math.Clamp(coreOffsetMhz, -200, 300) * 1000);
+
+            // Clock[1] @ offset 72: Domain 4 (VRAM), Type 1 (Range), Delta @ offset 84 (kHz)
+            Marshal.WriteInt32(buf, 72, 4);
+            Marshal.WriteInt32(buf, 76, 1);
+            Marshal.WriteInt32(buf, 84, Math.Clamp(memOffsetMhz, -500, 1000) * 1000);
+
+            return _nvApiSetPstates20(_nvApiGpuHandle, buf) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    public (bool ok, string message) ApplyGpuTuning(FrostCoreConfig cfg)
+    {
+        if (!_initialized && !TryInitialize())
+            return (false, "未检测到 NVIDIA 显卡驱动接口");
+
+        int effCore = cfg.GpuCoreOffsetEnabled ? cfg.GpuCoreOffsetMhz : 0;
+        int effMem = cfg.GpuMemOffsetEnabled ? cfg.GpuMemOffsetMhz : 0;
+        bool ocOk = TryApplyNvApiClockOffsets(effCore, effMem);
+
+        double effWatts = cfg.GpuPowerLimitEnabled ? cfg.GpuTargetPowerWatts : 0;
+        var (pwrOk, _) = ApplyGpuPowerTarget(effWatts);
+
+        if (!cfg.GpuPowerLimitEnabled && !cfg.GpuTempLimitEnabled)
+        {
+            NvmlDeviceResetGpuLockedClocks(_device);
+            _closedLoopClockCapMhz = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+        }
+
+        var parts = new List<string>();
+        if (cfg.GpuCoreOffsetEnabled) parts.Add($"核心 {(effCore >= 0 ? "+" : "")}{effCore}MHz");
+        if (cfg.GpuMemOffsetEnabled) parts.Add($"显存 +{effMem}MHz");
+        if (cfg.GpuPowerLimitEnabled && effWatts > 0) parts.Add($"功耗上限 {effWatts:F0}W");
+        if (cfg.GpuTempLimitEnabled) parts.Add($"温度墙 {cfg.GpuTargetTempC}°C");
+
+        if (parts.Count == 0)
+            return (true, "未勾选任何显卡限制项，已保持出厂默认状态");
+
+        return (ocOk || pwrOk, $"已应用勾选显卡配置：{string.Join(" · ", parts)}");
+    }
+
+    public (bool ok, string message) ResetGpuDefaults(FrostCoreConfig cfg)
+    {
+        cfg.GpuCoreOffsetEnabled = false;
+        cfg.GpuMemOffsetEnabled = false;
+        cfg.GpuPowerLimitEnabled = false;
+        cfg.GpuTempLimitEnabled = false;
+        cfg.GpuCoreOffsetMhz = 0;
+        cfg.GpuMemOffsetMhz = 0;
+        cfg.GpuTargetPowerWatts = 0;
+        cfg.GpuTargetTempC = 78;
+
+        if (!_initialized && !TryInitialize())
+            return (false, "未检测到 NVIDIA 显卡接口");
+
+        _ = TryApplyNvApiClockOffsets(0, 0);
+        NvmlDeviceResetGpuLockedClocks(_device);
+        if (_defaultLimitW > 0)
+            NvmlDeviceSetPowerManagementLimit(_device, (uint)(_defaultLimitW * 1000));
+        _closedLoopClockCapMhz = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+        _directPowerSupported = true;
+
+        return (true, $"显卡已全部恢复出厂默认 (核心/显存 +0 MHz · 功耗上限 {_defaultLimitW:F0} W)");
+    }
+
     public (bool ok, string message) ApplyGpuPowerTarget(double targetWatts)
     {
         if (!_initialized && !TryInitialize())
@@ -280,9 +420,21 @@ public sealed class NvmlGpuService : IDisposable
 
     private void RunClosedLoopThermalPowerControl(GpuTelemetry gpu, FrostCoreConfig config)
     {
-        bool hasPowerTarget = config.GpuTargetPowerWatts > 30 &&
+        bool hasPowerTarget = config.GpuPowerLimitEnabled &&
+                              config.GpuTargetPowerWatts > 30 &&
                               (gpu.MaxVbiosPowerLimitWatts <= 0 || config.GpuTargetPowerWatts < gpu.MaxVbiosPowerLimitWatts);
-        bool overTemp = config.GpuTargetTempC >= 60 && gpu.TempC > config.GpuTargetTempC;
+        bool overTemp = config.GpuTempLimitEnabled && config.GpuTargetTempC >= 60 && gpu.TempC > config.GpuTargetTempC;
+
+        if (!config.GpuPowerLimitEnabled && !config.GpuTempLimitEnabled)
+        {
+            int fullMax = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+            if (_closedLoopClockCapMhz < fullMax)
+            {
+                _closedLoopClockCapMhz = fullMax;
+                NvmlDeviceResetGpuLockedClocks(_device);
+            }
+            return;
+        }
 
         if ((!hasPowerTarget || _directPowerSupported) && !overTemp)
             return;
@@ -290,7 +442,7 @@ public sealed class NvmlGpuService : IDisposable
         int maxAllowed = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
         bool overPower = hasPowerTarget && !_directPowerSupported && gpu.PowerWatts > config.GpuTargetPowerWatts + 2.5;
         bool underBudget = (!hasPowerTarget || gpu.PowerWatts < config.GpuTargetPowerWatts - 6.0) &&
-                           gpu.TempC <= config.GpuTargetTempC - 2;
+                           (!config.GpuTempLimitEnabled || gpu.TempC <= config.GpuTargetTempC - 2);
 
         if (overPower || overTemp)
         {

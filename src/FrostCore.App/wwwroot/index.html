@@ -270,6 +270,20 @@
     .hw-toggle.on { background: rgba(124,231,255,0.16); border-color: rgba(124,231,255,0.55); }
     .hw-toggle.on::after { transform: translateX(16px); background: var(--cryo); }
 
+    .hw-check {
+      width: 16px; height: 16px; border-radius: 4px;
+      background: #141821; border: 1px solid rgba(255,255,255,0.20);
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0; cursor: pointer; transition: all 0.14s ease;
+      font-size: 11px; font-weight: 800; color: transparent; line-height: 1;
+    }
+    .hw-check.on {
+      background: var(--cryo); border-color: var(--cryo);
+      color: #05080c; box-shadow: 0 0 10px rgba(124,231,255,0.28);
+    }
+    .gpu-opt { transition: opacity 0.16s ease; }
+    .gpu-opt.off input[type="range"] { opacity: 0.35; }
+
     /* Keyboard Deck */
     .kb-deck { display: grid; grid-template-columns: 4fr 5fr 3fr; gap: 10px; }
     .kb-zone { padding: 8px; border-radius: 10px; display: grid; gap: 5px; transition: background 0.25s ease; }
@@ -641,27 +655,52 @@
             </div>
 
             <div class="stack" style="gap:13px">
-              <div>
-                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">核心频率超频偏移</span><span id="g-core-lbl" class="mono" style="color:var(--cryo);font-weight:700">+0 MHz</span></div>
-                <input id="in-g-core" type="range" min="-150" max="200" step="10" value="0" oninput="syncGpuUi()" class="fader" />
+              <div id="g-opt-core" class="gpu-opt off">
+                <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="toggleGpuOpt('core')">
+                    <span id="chk-g-core" class="hw-check">&#10003;</span>
+                    <span style="color:var(--ink-mid)">核心频率超频偏移</span>
+                  </div>
+                  <span id="g-core-lbl" class="mono" style="color:var(--ink-low);font-weight:700">+0 MHz</span>
+                </div>
+                <input id="in-g-core" type="range" min="-150" max="200" step="10" value="0" oninput="onGpuSlider('core')" class="fader" />
               </div>
-              <div>
-                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">显存频率超频偏移</span><span id="g-mem-lbl" class="mono" style="color:var(--cryo);font-weight:700">+0 MHz</span></div>
-                <input id="in-g-mem" type="range" min="0" max="600" step="25" value="0" oninput="syncGpuUi()" class="fader" />
+              <div id="g-opt-mem" class="gpu-opt off">
+                <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="toggleGpuOpt('mem')">
+                    <span id="chk-g-mem" class="hw-check">&#10003;</span>
+                    <span style="color:var(--ink-mid)">显存频率超频偏移</span>
+                  </div>
+                  <span id="g-mem-lbl" class="mono" style="color:var(--ink-low);font-weight:700">+0 MHz</span>
+                </div>
+                <input id="in-g-mem" type="range" min="0" max="600" step="25" value="0" oninput="onGpuSlider('mem')" class="fader" />
               </div>
-              <div>
-                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">目标最高功耗上限 (原生 + 闭环锁频双通道)</span><span id="g-pwr-lbl" class="mono" style="font-weight:700">135 W</span></div>
-                <input id="in-g-pwr" type="range" min="60" max="135" step="5" value="135" oninput="syncGpuUi()" class="fader" />
+              <div id="g-opt-pwr" class="gpu-opt off">
+                <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="toggleGpuOpt('pwr')">
+                    <span id="chk-g-pwr" class="hw-check">&#10003;</span>
+                    <span style="color:var(--ink-mid)">目标最高功耗上限</span>
+                  </div>
+                  <span id="g-pwr-lbl" class="mono" style="color:var(--ink-low);font-weight:700">135 W</span>
+                </div>
+                <input id="in-g-pwr" type="range" min="60" max="135" step="5" value="135" oninput="onGpuSlider('pwr')" class="fader" />
               </div>
-              <div>
-                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">目标温度墙 (超温自动收窄功耗)</span><span id="g-tmp-lbl" class="mono" style="font-weight:700">78 °C</span></div>
-                <input id="in-g-tmp" type="range" min="65" max="87" step="1" value="78" oninput="syncGpuUi()" class="fader" />
+              <div id="g-opt-tmp" class="gpu-opt off">
+                <div class="row-between" style="font-size:12px;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="toggleGpuOpt('tmp')">
+                    <span id="chk-g-tmp" class="hw-check">&#10003;</span>
+                    <span style="color:var(--ink-mid)">目标温度墙 (超温自动收窄功耗)</span>
+                  </div>
+                  <span id="g-tmp-lbl" class="mono" style="color:var(--ink-low);font-weight:700">78 °C</span>
+                </div>
+                <input id="in-g-tmp" type="range" min="65" max="87" step="1" value="78" oninput="onGpuSlider('tmp')" class="fader" />
               </div>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-              <button class="btn-ghost" onclick="loadGpuSweetSpot()">甜点降压曲线预设</button>
-              <button class="btn-primary" onclick="submitGpuTuning()">应用显卡限制</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px">
+              <button class="btn-ghost" onclick="resetGpuTuning()">恢复默认</button>
+              <button class="btn-ghost" onclick="loadGpuSweetSpot()">甜点预设</button>
+              <button class="btn-primary" onclick="submitGpuTuning()">应用已勾选</button>
             </div>
           </div>
 
@@ -1209,9 +1248,15 @@
         document.getElementById('in-cpu-max').value = s.cpu.lockedMaxFreqGhz;
         document.getElementById('in-cpu-uv').value = s.cpu.activeVoltageOffsetMv;
         document.getElementById('tog-autoboot').classList.toggle('on', !!cfg.autoApplyOnBoot);
+        document.getElementById('in-g-core').value = cfg.gpuCoreOffsetMhz || 0;
+        document.getElementById('in-g-mem').value = cfg.gpuMemOffsetMhz || 0;
         if (cfg.gpuTargetPowerWatts > 40) document.getElementById('in-g-pwr').value = cfg.gpuTargetPowerWatts;
         else document.getElementById('in-g-pwr').value = gpuMaxLimitW;
         document.getElementById('in-g-tmp').value = cfg.gpuTargetTempC || 78;
+        setGpuOptState('core', !!cfg.gpuCoreOffsetEnabled);
+        setGpuOptState('mem', !!cfg.gpuMemOffsetEnabled);
+        setGpuOptState('pwr', !!cfg.gpuPowerLimitEnabled);
+        setGpuOptState('tmp', !!cfg.gpuTempLimitEnabled);
         if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
         if (cfg.gpuFanCurveDuties && cfg.gpuFanCurveDuties.length === 5) gpuFanPts = cfg.gpuFanCurveDuties.slice();
         kbMode = cfg.lightingMode || 'thermal';
@@ -1487,16 +1532,56 @@
       postCmd({ cmd: 'setPollingInterval', ms });
     }
 
-    // GPU Page UI Sync & V/F Curve
+    // GPU Page Per-Item Checkboxes, Reset Default & V/F Curve
+    function isGpuOptOn(key) {
+      const el = document.getElementById('chk-g-' + key);
+      return el ? el.classList.contains('on') : false;
+    }
+
+    function setGpuOptState(key, on) {
+      const chk = document.getElementById('chk-g-' + key);
+      const row = document.getElementById('g-opt-' + key);
+      if (chk) chk.classList.toggle('on', on);
+      if (row) row.classList.toggle('off', !on);
+    }
+
+    function toggleGpuOpt(key) {
+      setGpuOptState(key, !isGpuOptOn(key));
+      syncGpuUi();
+    }
+
+    function onGpuSlider(key) {
+      // Automatically check the item when the user drags its slider
+      if (!isGpuOptOn(key)) setGpuOptState(key, true);
+      syncGpuUi();
+    }
+
     function syncGpuUi() {
       const c = parseInt(document.getElementById('in-g-core').value, 10);
       const m = parseInt(document.getElementById('in-g-mem').value, 10);
       const p = parseInt(document.getElementById('in-g-pwr').value, 10);
       const t = parseInt(document.getElementById('in-g-tmp').value, 10);
-      document.getElementById('g-core-lbl').textContent = (c >= 0 ? '+' : '') + c + ' MHz';
-      document.getElementById('g-mem-lbl').textContent = `+${m} MHz`;
-      document.getElementById('g-pwr-lbl').textContent = `${p} W`;
-      document.getElementById('g-tmp-lbl').textContent = `${t} °C`;
+
+      const cOn = isGpuOptOn('core');
+      const mOn = isGpuOptOn('mem');
+      const pOn = isGpuOptOn('pwr');
+      const tOn = isGpuOptOn('tmp');
+
+      const cLbl = document.getElementById('g-core-lbl');
+      const mLbl = document.getElementById('g-mem-lbl');
+      const pLbl = document.getElementById('g-pwr-lbl');
+      const tLbl = document.getElementById('g-tmp-lbl');
+
+      cLbl.textContent = (c >= 0 ? '+' : '') + c + ' MHz';
+      mLbl.textContent = `+${m} MHz`;
+      pLbl.textContent = `${p} W`;
+      tLbl.textContent = `${t} °C`;
+
+      cLbl.style.color = cOn ? '#7ce7ff' : '#6d7687';
+      mLbl.style.color = mOn ? '#7ce7ff' : '#6d7687';
+      pLbl.style.color = pOn ? '#f2f4f8' : '#6d7687';
+      tLbl.style.color = tOn ? '#f2f4f8' : '#6d7687';
+
       sweetCurve = false;
       drawVfCurve();
     }
@@ -1505,15 +1590,35 @@
       document.getElementById('in-g-core').value = 120;
       document.getElementById('in-g-mem').value = 350;
       document.getElementById('in-g-pwr').value = Math.min(115, gpuMaxLimitW);
+      document.getElementById('in-g-tmp').value = 78;
+      setGpuOptState('core', true);
+      setGpuOptState('mem', true);
+      setGpuOptState('pwr', true);
+      setGpuOptState('tmp', false);
       syncGpuUi();
       sweetCurve = true;
       drawVfCurve();
+    }
+
+    function resetGpuTuning() {
+      document.getElementById('in-g-core').value = 0;
+      document.getElementById('in-g-mem').value = 0;
+      document.getElementById('in-g-pwr').value = gpuMaxLimitW;
+      document.getElementById('in-g-tmp').value = 78;
+      ['core', 'mem', 'pwr', 'tmp'].forEach(k => setGpuOptState(k, false));
+      sweetCurve = false;
+      syncGpuUi();
+      postCmd({ cmd: 'resetGpu' });
     }
 
     function submitGpuTuning() {
       const p = parseInt(document.getElementById('in-g-pwr').value, 10);
       postCmd({
         cmd: 'applyGpu',
+        coreEnabled: isGpuOptOn('core'),
+        memEnabled: isGpuOptOn('mem'),
+        powerEnabled: isGpuOptOn('pwr'),
+        tempEnabled: isGpuOptOn('tmp'),
         coreOffset: parseInt(document.getElementById('in-g-core').value, 10),
         memOffset: parseInt(document.getElementById('in-g-mem').value, 10),
         powerW: p >= gpuMaxLimitW ? 0 : p,
@@ -1535,7 +1640,7 @@
       const pw = w - pL - pR, ph = h - pT - pB;
       const vPts = [700, 750, 800, 850, 900, 950, 1000, 1050, 1093];
       const stock = [1380, 1490, 1605, 1708, 1784, 1835, 1873, 1898, 1911];
-      const off = parseInt(document.getElementById('in-g-core').value, 10) || 0;
+      const off = isGpuOptOn('core') ? (parseInt(document.getElementById('in-g-core').value, 10) || 0) : 0;
 
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       ctx.fillStyle = '#5c6475';

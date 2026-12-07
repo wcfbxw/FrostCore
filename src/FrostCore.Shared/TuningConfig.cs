@@ -24,10 +24,14 @@ public sealed class FrostCoreConfig
     public double CpuPl2Watts { get; set; } = 0; // 0 = Unlimited
     public bool AutoApplyOnBoot { get; set; } = false;
 
-    // GPU Settings
+    // GPU Settings (per-item enable checkboxes so only checked items take effect)
+    public bool GpuCoreOffsetEnabled { get; set; } = false;
     public int GpuCoreOffsetMhz { get; set; } = 0;
+    public bool GpuMemOffsetEnabled { get; set; } = false;
     public int GpuMemOffsetMhz { get; set; } = 0;
+    public bool GpuPowerLimitEnabled { get; set; } = false;
     public double GpuTargetPowerWatts { get; set; } = 0; // 0 = VBIOS Default
+    public bool GpuTempLimitEnabled { get; set; } = false;
     public int GpuTargetTempC { get; set; } = 78;
 
     // Fan Control: CPU Curve [45,60,72,82,90]°C, GPU Curve [45,58,68,77,85]°C, plus per-fan % offset
