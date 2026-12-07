@@ -1,0 +1,781 @@
+using System.Reflection;
+using System.Text.Json;
+using FrostCore.Shared;
+using LibreHardwareMonitor.Hardware;
+using Microsoft.Win32;
+
+namespace FrostCore.FanControl;
+
+/// <summary>
+/// Bounded Ring-0 Clevo EC (ports 0x62/0x66) &amp; multi-vendor fan controller.
+/// Avoids root\WMI:CLEVO_GET DSDT AML loops that can deadlock WmiPrvSE/acpi.sys under concurrent EC polling.
+/// </summary>
+public sealed class FanControlEngine : IDisposable
+{
+    private const uint EcDataPort = 0x62;
+    private const uint EcCmdPort = 0x66;
+    private static readonly int[] CurveTempsC = [45, 60, 72, 82, 90];
+
+    private readonly object _snapshotLock = new();
+    private FanTelemetry _cachedSnapshot = new();
+
+    private bool _probed;
+    private bool _isClevoBoard;
+    private bool _hasDirectEc;
+    private bool _probeDumped;
+    private bool _gpuUsesFan3;
+
+    // Fast pre-bound delegates into LibreHardwareMonitor's signed Ring0 driver
+    private Func<bool>? _isRing0Open;
+    private Func<uint, byte>? _readPort;
+    private Action<uint, byte>? _writePort;
+    private Mutex? _globalEcMutex;
+
+    private string _boardModel = "Standard PC";
+    private string _biosVersion = "--";
+    private string _ecVersion = "--";
+
+    private bool _maxCoolActive;
+    private bool _emergencyActive;
+    private bool _weTookManualControl;
+    private double _hysteresisPeakTempC;
+    private int _lastAppliedDutyPct = -1;
+
+    // Anti-collision glitch filter state
+    private int _lastValidCpuRpm;
+    private int _lastValidGpuRpm;
+    private int _lastValidCpuDuty;
+    private int _lastValidGpuDuty;
+    private int _missedCpuReads;
+    private int _missedGpuReads;
+    private int _pendingCpuSpikeRpm;
+    private int _pendingGpuSpikeRpm;
+
+    public bool HasClevoWmi => _hasDirectEc;
+    public string BoardModel => _boardModel;
+
+    public void Initialize()
+    {
+        if (_probed) return;
+        _probed = true;
+
+        ProbeBoardAndFirmware();
+        BindRing0DirectEcIfAvailable();
+
+        lock (_snapshotLock)
+        {
+            _cachedSnapshot = new FanTelemetry
+            {
+                BoardModel = _boardModel,
+                BiosVersion = _biosVersion,
+                EcVersion = _ecVersion,
+                ProviderName = _hasDirectEc ? "Clevo Ring-0 EC" : "System Auto EC",
+                CanControlFans = _hasDirectEc,
+                ControlModeText = _hasDirectEc ? "主板 EC 自动温控" : "系统默认温控"
+            };
+        }
+    }
+
+    public void CopyCachedTelemetryTo(FanTelemetry target)
+    {
+        if (!_probed) Initialize();
+
+        lock (_snapshotLock)
+        {
+            target.ProviderName = _cachedSnapshot.ProviderName;
+            target.BoardModel = _cachedSnapshot.BoardModel;
+            target.BiosVersion = _cachedSnapshot.BiosVersion;
+            target.EcVersion = _cachedSnapshot.EcVersion;
+            target.ControlModeText = _cachedSnapshot.ControlModeText;
+            target.CanControlFans = _cachedSnapshot.CanControlFans;
+            target.MaxCoolActive = _maxCoolActive;
+            target.EmergencyOverrideActive = _emergencyActive;
+
+            if (_hasDirectEc || target.CpuFanRpm == 0)
+            {
+                target.CpuFanRpm = _cachedSnapshot.CpuFanRpm;
+                target.CpuFanDutyPercent = _cachedSnapshot.CpuFanDutyPercent;
+            }
+            if (_hasDirectEc || target.GpuFanRpm == 0)
+            {
+                target.GpuFanRpm = _cachedSnapshot.GpuFanRpm;
+                target.GpuFanDutyPercent = _cachedSnapshot.GpuFanDutyPercent;
+            }
+        }
+    }
+
+    public void PollHardwareAndControl(double cpuTempC, double gpuTempC, FrostCoreConfig config)
+    {
+        if (!_probed) Initialize();
+        if (_isClevoBoard && !_hasDirectEc)
+            BindRing0DirectEcIfAvailable();
+
+        var next = new FanTelemetry
+        {
+            BoardModel = _boardModel,
+            BiosVersion = _biosVersion,
+            EcVersion = _ecVersion,
+            ProviderName = _hasDirectEc ? "Clevo Ring-0 EC" : "System Auto EC",
+            CanControlFans = _hasDirectEc
+        };
+
+        // Hardware Safety Law #1: >=90C CPU or >=85C GPU forces 100% emergency cooling
+        if (cpuTempC >= 90.0 || gpuTempC >= 85.0)
+        {
+            _emergencyActive = true;
+        }
+        else if (_emergencyActive && cpuTempC <= 82.0 && gpuTempC <= 78.0)
+        {
+            _emergencyActive = false;
+        }
+
+        next.MaxCoolActive = _maxCoolActive;
+        next.EmergencyOverrideActive = _emergencyActive;
+
+        if (!_hasDirectEc)
+        {
+            next.ControlModeText = "主板自动温控";
+            lock (_snapshotLock) { _cachedSnapshot = next; }
+            return;
+        }
+
+        if (_emergencyActive)
+        {
+            ApplyDirectEcFanDutyPercent(100);
+            next.ControlModeText = "高温紧急满速保护 (100%)";
+        }
+        else if (_maxCoolActive)
+        {
+            ApplyDirectEcFanDutyPercent(100);
+            next.ControlModeText = "强冷风暴满速 (100%)";
+        }
+        else if (config.CustomFanCurveEnabled)
+        {
+            double hotspot = Math.Max(cpuTempC, gpuTempC);
+            if (hotspot >= _hysteresisPeakTempC)
+                _hysteresisPeakTempC = hotspot;
+            else if (_hysteresisPeakTempC - hotspot >= 3.0)
+                _hysteresisPeakTempC = hotspot;
+
+            int targetPct = EvaluateCurvePercent(_hysteresisPeakTempC, config.FanCurveDuties);
+            ApplyDirectEcFanDutyPercent(targetPct);
+            next.ControlModeText = $"冰核曲线接管 ({targetPct}% · ±3°C迟滞)";
+        }
+        else
+        {
+            if (_weTookManualControl)
+            {
+                RestoreEcAutoControl();
+            }
+            next.ControlModeText = "主板 EC 自动温控";
+        }
+
+        ReadDirectEcFanTelemetry(next, gpuTempC);
+
+        if (_emergencyActive || _maxCoolActive)
+        {
+            next.CpuFanDutyPercent = 100;
+            next.GpuFanDutyPercent = 100;
+        }
+
+        lock (_snapshotLock)
+        {
+            _cachedSnapshot = next;
+        }
+    }
+
+    public void UpdateAndControl(FanTelemetry fan, double cpuTempC, double gpuTempC, FrostCoreConfig config)
+    {
+        PollHardwareAndControl(cpuTempC, gpuTempC, config);
+        CopyCachedTelemetryTo(fan);
+    }
+
+    public (bool ok, string message) SetMaxCool(bool enabled)
+    {
+        if (!_probed) Initialize();
+        _maxCoolActive = enabled;
+
+        if (!_hasDirectEc)
+            return (false, "当前未以管理员权限连接 EC 接口（请点击授权管理员权限以控制风扇）");
+
+        if (enabled)
+        {
+            bool ok = ApplyDirectEcFanDutyPercent(100);
+            lock (_snapshotLock)
+            {
+                _cachedSnapshot.MaxCoolActive = true;
+                _cachedSnapshot.CpuFanDutyPercent = 100;
+                _cachedSnapshot.GpuFanDutyPercent = 100;
+                _cachedSnapshot.ControlModeText = "强冷风暴满速 (100%)";
+            }
+            return (ok, ok ? "强冷风暴已开启 (双涡轮 100% 满速)" : "写入 EC 强冷指令失败");
+        }
+        else
+        {
+            RestoreEcAutoControl();
+            lock (_snapshotLock)
+            {
+                _cachedSnapshot.MaxCoolActive = false;
+                _cachedSnapshot.ControlModeText = "主板 EC 自动温控";
+            }
+            return (true, "已关闭强冷并归还主板 EC 自动温控");
+        }
+    }
+
+    public (bool ok, string message) ApplyCustomCurve(bool enabled, int[] duties, FrostCoreConfig cfg)
+    {
+        if (!_probed) Initialize();
+        if (duties.Length == 5)
+        {
+            for (int i = 0; i < 4; i++)
+                cfg.FanCurveDuties[i] = Math.Clamp(duties[i], 15, 100);
+            cfg.FanCurveDuties[4] = 100; // 90C node locked to 100%
+        }
+        cfg.CustomFanCurveEnabled = enabled;
+        ConfigStore.Save(cfg);
+
+        if (!enabled)
+        {
+            RestoreEcAutoControl();
+            return (true, "已切换回主板 EC 原生自动温控");
+        }
+
+        return _hasDirectEc
+            ? (true, "自定义温控曲线已激活 (±3°C 防呼吸迟滞 + 90°C 强制满速保护)")
+            : (false, "曲线已保存；需授予管理员权限方可接管 EC 风扇调速");
+    }
+
+    public static int EvaluateCurvePercent(double tempC, int[] duties)
+    {
+        if (duties.Length < 5) duties = [34, 46, 62, 80, 100];
+        if (tempC >= 90.0) return 100;
+        if (tempC <= CurveTempsC[0]) return Math.Clamp(duties[0], 15, 100);
+
+        for (int i = 0; i < CurveTempsC.Length - 1; i++)
+        {
+            double t0 = CurveTempsC[i];
+            double t1 = CurveTempsC[i + 1];
+            if (tempC >= t0 && tempC <= t1)
+            {
+                double ratio = (tempC - t0) / (t1 - t0);
+                int interp = (int)Math.Round(duties[i] + ratio * (duties[i + 1] - duties[i]));
+                return Math.Clamp(interp, 15, 100);
+            }
+        }
+        return 100;
+    }
+
+    private void ProbeBoardAndFirmware()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            if (key is not null)
+            {
+                string vendor = (key.GetValue("BaseBoardManufacturer")?.ToString() ?? "").Trim();
+                string sysVendor = (key.GetValue("SystemManufacturer")?.ToString() ?? "").Trim();
+                string prod = (key.GetValue("BaseBoardProduct")?.ToString() ?? "PC").Trim();
+                _biosVersion = (key.GetValue("BIOSVersion")?.ToString() ?? "--").Trim();
+
+                object? ecMaj = key.GetValue("ECFirmwareMajorRelease");
+                object? ecMin = key.GetValue("ECFirmwareMinorRelease");
+                if (ecMaj is not null && ecMin is not null)
+                    _ecVersion = $"1.{Convert.ToInt32(ecMaj):D2}.{Convert.ToInt32(ecMin):D2}";
+
+                _isClevoBoard =
+                    vendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Hasee", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Terrans", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Sager", StringComparison.OrdinalIgnoreCase) ||
+                    ((string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) || _ecVersion.StartsWith("1.0", StringComparison.Ordinal)) &&
+                     (prod.StartsWith("P7", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("P8", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("P6", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("PB", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("NH", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("NP", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("N8", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("N9", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("X17", StringComparison.OrdinalIgnoreCase)));
+
+                if (_isClevoBoard && string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase))
+                    _boardModel = $"Clevo {prod}";
+                else
+                    _boardModel = $"{vendor} {prod}".Trim();
+            }
+        }
+        catch
+        {
+            // Ignore registry errors
+        }
+    }
+
+    private void BindRing0DirectEcIfAvailable()
+    {
+        if (!_isClevoBoard) return;
+
+        try
+        {
+            Assembly lhmAsm = typeof(Computer).Assembly;
+            Type? ring0Type = lhmAsm.GetType("LibreHardwareMonitor.Hardware.Ring0");
+            if (ring0Type is null) return;
+
+            MethodInfo? isOpenMi = ring0Type.GetMethod("get_IsOpen", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo? readMi = ring0Type.GetMethod("ReadIoPort", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint)], null);
+            MethodInfo? writeMi = ring0Type.GetMethod("WriteIoPort", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint), typeof(byte)], null);
+
+            if (isOpenMi is null || readMi is null || writeMi is null) return;
+
+            _isRing0Open = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), isOpenMi);
+            _readPort = (Func<uint, byte>)Delegate.CreateDelegate(typeof(Func<uint, byte>), readMi);
+            _writePort = (Action<uint, byte>)Delegate.CreateDelegate(typeof(Action<uint, byte>), writeMi);
+
+            try
+            {
+                _globalEcMutex ??= new Mutex(false, @"Global\Access_EC.Mutex");
+            }
+            catch
+            {
+                _globalEcMutex = null;
+            }
+
+            _hasDirectEc = _isRing0Open();
+        }
+        catch
+        {
+            _hasDirectEc = false;
+        }
+    }
+
+    private void ReadDirectEcFanTelemetry(FanTelemetry fan, double gpuTempC)
+    {
+        if (_readPort is null || _writePort is null || _isRing0Open is null || !_isRing0Open())
+            return;
+
+        int rawCpuRpm = 0;
+        int rawGpuRpm = 0;
+        int? ecCpuDutyPct = null;
+        int? ecGpuDutyPct = null;
+        ushort d0d1 = 0, d2d3 = 0, d4d5 = 0;
+        byte rawDuty1 = 0, rawDuty2 = 0;
+        byte initStatus66 = 0;
+        bool okD0 = false, okD2 = false, ok9E1 = false, ok9E2 = false;
+
+        lock (EcBusSync.Gate)
+        {
+            bool hasMutex = TryWaitEcMutex(25);
+            try
+            {
+                initStatus66 = _readPort(EcCmdPort);
+
+                // 1. Read Fan 1 (CPU) 16-bit tach period at EC RAM 0xD0 (MSB) & 0xD1 (LSB) with back-to-back consensus verification
+                okD0 = TryReadEcRamWordVerified(0xD0, 0xD1, out d0d1);
+                if (okD0) rawCpuRpm = RawTachToRpm(d0d1);
+
+                // 2. Read Fan 2 (GPU1) 16-bit tach period at EC RAM 0xD2 (MSB) & 0xD3 (LSB) with back-to-back consensus verification
+                byte gpuHiAddr = _gpuUsesFan3 ? (byte)0xD4 : (byte)0xD2;
+                byte gpuLoAddr = _gpuUsesFan3 ? (byte)0xD5 : (byte)0xD3;
+                okD2 = TryReadEcRamWordVerified(gpuHiAddr, gpuLoAddr, out d2d3);
+                if (okD2) rawGpuRpm = RawTachToRpm(d2d3);
+
+                // 3. Check Fan 3 (0xD4/0xD5) if Fan 2 reads 0 while GPU is warm
+                if (!_gpuUsesFan3 && rawGpuRpm == 0 && gpuTempC >= 54.0 && TryReadEcRamWordVerified(0xD4, 0xD5, out d4d5))
+                {
+                    int fan3Rpm = RawTachToRpm(d4d5);
+                    if (fan3Rpm > 0)
+                    {
+                        rawGpuRpm = fan3Rpm;
+                        _gpuUsesFan3 = true;
+                    }
+                }
+
+                // 4. Read exact real-time PWM duty (0..255) via verified EC Command 0x9E (GetTempFanDuty)
+                ok9E1 = TryReadEcCommand9EDutyVerified(1, out rawDuty1);
+                if (ok9E1 && rawDuty1 < 255)
+                    ecCpuDutyPct = rawDuty1 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty1 * 100.0 / 255.0), 1, 100);
+
+                byte gpuFanIdx = _gpuUsesFan3 ? (byte)3 : (byte)2;
+                ok9E2 = TryReadEcCommand9EDutyVerified(gpuFanIdx, out rawDuty2);
+                if (ok9E2 && rawDuty2 < 255)
+                    ecGpuDutyPct = rawDuty2 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty2 * 100.0 / 255.0), 1, 100);
+            }
+            finally
+            {
+                if (hasMutex) ReleaseEcMutexSafe();
+            }
+        }
+
+        if (!_probeDumped)
+        {
+            _probeDumped = true;
+            try
+            {
+                var diag = new
+                {
+                    Provider = "Clevo Ring-0 Direct EC (0x62/0x66)",
+                    Board = _boardModel,
+                    Bios = _biosVersion,
+                    Ec = _ecVersion,
+                    InitStatusPort66 = $"0x{initStatus66:X2}",
+                    OkD0 = okD0,
+                    RawCpuTach_D0D1 = $"0x{d0d1:X4} ({d0d1}) -> {rawCpuRpm} RPM",
+                    OkD2 = okD2,
+                    RawGpuTach_D2D3 = $"0x{d2d3:X4} ({d2d3}) -> {rawGpuRpm} RPM",
+                    RawFan3Tach_D4D5 = $"0x{d4d5:X4} ({d4d5})",
+                    Ok9E1 = ok9E1,
+                    RawEc9E_CpuDuty = $"0x{rawDuty1:X2} ({rawDuty1}/255) -> {ecCpuDutyPct}%",
+                    Ok9E2 = ok9E2,
+                    RawEc9E_GpuDuty = $"0x{rawDuty2:X2} ({rawDuty2}/255) -> {ecGpuDutyPct}%"
+                };
+                File.WriteAllText(
+                    Path.Combine(ConfigStore.DataDirectory, "fan_probe.json"),
+                    JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch { }
+        }
+
+        // 5. Filter transient port-contention glitches
+        fan.CpuFanRpm = FilterRpm(rawCpuRpm, ref _lastValidCpuRpm, ref _missedCpuReads, ref _pendingCpuSpikeRpm);
+        fan.GpuFanRpm = FilterRpm(rawGpuRpm, ref _lastValidGpuRpm, ref _missedGpuReads, ref _pendingGpuSpikeRpm);
+
+        // 6. Assign true PWM Duty %
+        if (_weTookManualControl && _lastAppliedDutyPct > 0)
+        {
+            fan.CpuFanDutyPercent = _lastAppliedDutyPct;
+            fan.GpuFanDutyPercent = _lastAppliedDutyPct;
+        }
+        else
+        {
+            fan.CpuFanDutyPercent = ResolveDutyPercent(ecCpuDutyPct, fan.CpuFanRpm, ref _lastValidCpuDuty);
+            fan.GpuFanDutyPercent = ResolveDutyPercent(ecGpuDutyPct, fan.GpuFanRpm, ref _lastValidGpuDuty);
+        }
+    }
+
+    private static int ResolveDutyPercent(int? ec9EDutyPct, int rpm, ref int lastValidDuty)
+    {
+        if (rpm <= 0)
+        {
+            lastValidDuty = 0;
+            return 0;
+        }
+
+        int est = EstimateDutyFromRpm(rpm);
+        if (ec9EDutyPct is int d && d is > 0 and <= 100 && Math.Abs(d - est) <= 32)
+        {
+            lastValidDuty = d;
+            return d;
+        }
+
+        if (lastValidDuty > 0 && Math.Abs(lastValidDuty - est) <= 18)
+            return lastValidDuty;
+
+        lastValidDuty = est;
+        return est;
+    }
+
+    /// <summary>
+    /// 2-of-3 back-to-back consensus read (~80us) rejecting any 1-byte shift caused by uncooperative external 0x62/0x66 pollers.
+    /// </summary>
+    private bool TryReadEcRamWordVerified(byte msbOffset, byte lsbOffset, out ushort verifiedWord)
+    {
+        verifiedWord = 0;
+        bool ok1 = TryReadEcRamWord(msbOffset, lsbOffset, out ushort w1);
+        bool ok2 = TryReadEcRamWord(msbOffset, lsbOffset, out ushort w2);
+
+        if (ok1 && ok2 && Math.Abs(w1 - w2) <= 20)
+        {
+            verifiedWord = w2;
+            return true;
+        }
+
+        if (TryReadEcRamWord(msbOffset, lsbOffset, out ushort w3))
+        {
+            if (ok2 && Math.Abs(w2 - w3) <= 20)
+            {
+                verifiedWord = w3;
+                return true;
+            }
+            if (ok1 && Math.Abs(w1 - w3) <= 20)
+            {
+                verifiedWord = w3;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool TryReadEcRamWord(byte msbOffset, byte lsbOffset, out ushort word)
+    {
+        word = 0;
+        if (!TryReadEcRamByte(msbOffset, out byte hi)) return false;
+        if (!TryReadEcRamByte(lsbOffset, out byte lo)) return false;
+        word = (ushort)((hi << 8) | lo);
+        return true;
+    }
+
+    private bool TryReadEcRamByte(byte offset, out byte value)
+    {
+        value = 0;
+        if (_readPort is null || _writePort is null) return false;
+
+        DrainOutputBuffer();
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcCmdPort, 0x80); // RD_EC
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcDataPort, offset);
+        if (!WaitOutputBufferFull()) return false;
+        value = _readPort(EcDataPort);
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies Clevo EC 0x9E 3-byte packet [ChipTemp, RemoteTemp, RawDuty255] via back-to-back consensus so shifted temp bytes are never misread as PWM duty.
+    /// </summary>
+    private bool TryReadEcCommand9EDutyVerified(byte fanIndex, out byte verifiedDuty255)
+    {
+        verifiedDuty255 = 0;
+        bool ok1 = TryReadEcCommand9EPacket(fanIndex, out byte t1, out byte d1);
+        bool ok2 = TryReadEcCommand9EPacket(fanIndex, out byte t2, out byte d2);
+
+        static bool IsPlausibleTemp(byte t) => t is >= 18 and <= 112;
+
+        if (ok1 && ok2 && IsPlausibleTemp(t1) && IsPlausibleTemp(t2) &&
+            Math.Abs(t1 - t2) <= 2 && Math.Abs(d1 - d2) <= 3)
+        {
+            verifiedDuty255 = d2;
+            return true;
+        }
+
+        if (TryReadEcCommand9EPacket(fanIndex, out byte t3, out byte d3) && IsPlausibleTemp(t3))
+        {
+            if (ok2 && IsPlausibleTemp(t2) && Math.Abs(t2 - t3) <= 2 && Math.Abs(d2 - d3) <= 3)
+            {
+                verifiedDuty255 = d3;
+                return true;
+            }
+            if (ok1 && IsPlausibleTemp(t1) && Math.Abs(t1 - t3) <= 2 && Math.Abs(d1 - d3) <= 3)
+            {
+                verifiedDuty255 = d3;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool TryReadEcCommand9EPacket(byte fanIndex, out byte chipTemp, out byte rawDuty255)
+    {
+        chipTemp = 0;
+        rawDuty255 = 0;
+        if (_readPort is null || _writePort is null) return false;
+
+        DrainOutputBuffer();
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcCmdPort, 0x9E); // Clevo GetTempFanDuty
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcDataPort, fanIndex);
+
+        if (!WaitOutputBufferFull()) return false;
+        chipTemp = _readPort(EcDataPort); // byte 0: chip temp
+        if (!WaitOutputBufferFull()) return false;
+        _ = _readPort(EcDataPort);        // byte 1: remote temp
+        if (!WaitOutputBufferFull()) return false;
+        rawDuty255 = _readPort(EcDataPort); // byte 2: live PWM duty (0..255)
+        return true;
+    }
+
+    private bool ApplyDirectEcFanDutyPercent(int pct)
+    {
+        pct = Math.Clamp(pct, 15, 100);
+        if (_weTookManualControl && Math.Abs(pct - _lastAppliedDutyPct) < 2)
+            return true;
+
+        if (_readPort is null || _writePort is null || _isRing0Open is null || !_isRing0Open())
+            return false;
+
+        byte rawByte = (byte)Math.Clamp((int)Math.Round(pct * 255.0 / 100.0), 38, 255);
+        byte gpuFanId = _gpuUsesFan3 ? (byte)3 : (byte)2;
+
+        lock (EcBusSync.Gate)
+        {
+            bool hasMutex = TryWaitEcMutex(30);
+            try
+            {
+                bool ok1 = WriteEcFanDutyCommand(1, rawByte);
+                bool ok2 = WriteEcFanDutyCommand(gpuFanId, rawByte);
+                if (ok1 || ok2)
+                {
+                    _weTookManualControl = true;
+                    _lastAppliedDutyPct = pct;
+                    _lastValidCpuDuty = pct;
+                    _lastValidGpuDuty = pct;
+                    return true;
+                }
+            }
+            finally
+            {
+                if (hasMutex) ReleaseEcMutexSafe();
+            }
+        }
+        return false;
+    }
+
+    private bool WriteEcFanDutyCommand(byte fanId, byte rawDuty)
+    {
+        if (_writePort is null) return false;
+        DrainOutputBuffer();
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcCmdPort, 0x99);
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcDataPort, fanId);
+        if (!WaitInputBufferEmpty()) return false;
+        _writePort(EcDataPort, rawDuty);
+        return true;
+    }
+
+    public void RestoreEcAutoControl()
+    {
+        if (!_hasDirectEc || _writePort is null || _isRing0Open is null || !_isRing0Open())
+        {
+            _weTookManualControl = false;
+            _lastAppliedDutyPct = -1;
+            return;
+        }
+
+        byte gpuFanId = _gpuUsesFan3 ? (byte)3 : (byte)2;
+        lock (EcBusSync.Gate)
+        {
+            bool hasMutex = TryWaitEcMutex(30);
+            try
+            {
+                // Clevo SetFanDutyAuto: cmd 0x99, data 0xFF, data fanId
+                foreach (byte fanId in new byte[] { 1, gpuFanId })
+                {
+                    DrainOutputBuffer();
+                    if (!WaitInputBufferEmpty()) continue;
+                    _writePort(EcCmdPort, 0x99);
+                    if (!WaitInputBufferEmpty()) continue;
+                    _writePort(EcDataPort, 0xFF);
+                    if (!WaitInputBufferEmpty()) continue;
+                    _writePort(EcDataPort, fanId);
+                }
+            }
+            finally
+            {
+                if (hasMutex) ReleaseEcMutexSafe();
+            }
+        }
+
+        _weTookManualControl = false;
+        _lastAppliedDutyPct = -1;
+    }
+
+    private void DrainOutputBuffer()
+    {
+        if (_readPort is null) return;
+        for (int i = 0; i < 12; i++)
+        {
+            if ((_readPort(EcCmdPort) & 0x01) != 0)
+                _ = _readPort(EcDataPort);
+            else
+                break;
+        }
+    }
+
+    private bool WaitInputBufferEmpty()
+    {
+        if (_readPort is null) return false;
+        for (int i = 0; i < 2500; i++)
+        {
+            if ((_readPort(EcCmdPort) & 0x02) == 0)
+                return true;
+            Thread.SpinWait(25);
+        }
+        return false;
+    }
+
+    private bool WaitOutputBufferFull()
+    {
+        if (_readPort is null) return false;
+        for (int i = 0; i < 2500; i++)
+        {
+            if ((_readPort(EcCmdPort) & 0x01) != 0)
+                return true;
+            Thread.SpinWait(25);
+        }
+        return false;
+    }
+
+    private static int EstimateDutyFromRpm(int rpm)
+    {
+        if (rpm <= 0) return 0;
+        return Math.Clamp((int)Math.Round(rpm / 46.0), 15, 100);
+    }
+
+    private static int FilterRpm(int measuredRpm, ref int lastValidRpm, ref int missedCount, ref int pendingSpikeRpm)
+    {
+        if (measuredRpm > 0)
+        {
+            if (lastValidRpm > 0 &&
+                Math.Abs(measuredRpm - lastValidRpm) > 2400 &&
+                Math.Abs(measuredRpm - pendingSpikeRpm) > 450)
+            {
+                pendingSpikeRpm = measuredRpm;
+                return lastValidRpm;
+            }
+
+            lastValidRpm = measuredRpm;
+            missedCount = 0;
+            pendingSpikeRpm = 0;
+            return measuredRpm;
+        }
+
+        if (lastValidRpm > 0 && missedCount < 3)
+        {
+            missedCount++;
+            return lastValidRpm;
+        }
+
+        lastValidRpm = 0;
+        pendingSpikeRpm = 0;
+        return 0;
+    }
+
+    private static int RawTachToRpm(ushort raw)
+    {
+        if (raw is < 310 or > 16000) return 0;
+        int rpm = (int)Math.Round(2156220.0 / raw);
+        return rpm is >= 350 and <= 7000 ? rpm : 0;
+    }
+
+    private bool TryWaitEcMutex(int timeoutMs)
+    {
+        if (_globalEcMutex is null) return false;
+        try
+        {
+            return _globalEcMutex.WaitOne(timeoutMs);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ReleaseEcMutexSafe()
+    {
+        try { _globalEcMutex?.ReleaseMutex(); } catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_weTookManualControl || _maxCoolActive || _emergencyActive)
+        {
+            RestoreEcAutoControl();
+        }
+        try { _globalEcMutex?.Dispose(); } catch { }
+    }
+}

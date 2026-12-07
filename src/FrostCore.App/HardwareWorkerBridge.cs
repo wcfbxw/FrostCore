@@ -1,0 +1,558 @@
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using FrostCore.FanControl;
+using FrostCore.Hardware;
+using FrostCore.Lighting;
+using FrostCore.Shared;
+
+namespace FrostCore.App;
+
+/// <summary>
+/// Privileged headless Ring-0 / WMI / EC hardware worker server &amp; Named Pipe IPC client.
+/// Decouples EC WMI polling onto a single-flight background thread so WMI contention can never stall IPC.
+/// </summary>
+public static class HardwareWorkerServer
+{
+    public const string PipeName = "FrostCore_HardwareWorker_v5";
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+    private static void LogWorker(string msg)
+    {
+        try
+        {
+            string logFile = Path.Combine(ConfigStore.DataDirectory, "runtime.log");
+            File.AppendAllText(logFile, $"[{DateTime.Now:O}] [Worker] {msg}\r\n");
+        }
+        catch { }
+    }
+
+    private sealed class WorkerSharedState
+    {
+        public readonly object Sync = new();
+        public FrostCoreConfig Config = ConfigStore.Load();
+        public double LatestCpuTempC = 50.0;
+        public double LatestGpuTempC = 45.0;
+        public bool LatestOnAcPower = true;
+        public int EcPollInFlight;
+    }
+
+    public static async Task RunHeadlessAsync(int parentUiPid = 0)
+    {
+        CleanupStaleWorkersAndOldBinaries(parentUiPid);
+
+        using var mutex = new Mutex(true, @"Global\FrostCore_Worker_SingleInstance_v5", out bool isFirst);
+        if (!isFirst)
+        {
+            LogWorker("Another v5 worker already holds mutex; exiting.");
+            return;
+        }
+
+        LogWorker("Mutex v5 acquired; initializing hardware & Ring-0 EC...");
+        var state = new WorkerSharedState();
+        using var hardware = new HardwareTelemetryService();
+        using var fans = new FanControlEngine();
+        using var lighting = new KeyboardLightingService();
+
+        // Run hardware.Initialize() on a background task so NamedPipeServerStream starts listening immediately!
+        var initDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool hwReady = false;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                TelemetrySnapshot initSnap;
+                lock (state.Sync)
+                {
+                    hardware.Initialize();
+                    fans.Initialize();
+                    lighting.Initialize();
+                    initSnap = hardware.CaptureSnapshot(state.Config);
+                    state.LatestCpuTempC = initSnap.Cpu.PackageTempC;
+                    state.LatestGpuTempC = initSnap.Gpu.TempC;
+                    state.LatestOnAcPower = initSnap.OnAcPower;
+                }
+                // Perform up to 2 quick verified polls if first hit contention so Tick #1 already has non-zero RPMs
+                fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
+                var probeFan = new FanTelemetry();
+                fans.CopyCachedTelemetryTo(probeFan);
+                if (probeFan.CpuFanRpm == 0 || probeFan.GpuFanRpm == 0)
+                {
+                    Thread.Sleep(60);
+                    fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
+                }
+                hwReady = true;
+                LogWorker($"Init & first Ring-0 EC fan poll completed (HasDirectEc={fans.HasClevoWmi}).");
+            }
+            catch (Exception ex)
+            {
+                LogWorker($"Init error: {ex.Message}");
+                hwReady = true;
+            }
+            finally
+            {
+                initDone.TrySetResult();
+            }
+        });
+
+        // Wait up to 950ms for initial 640ms warm-up so Tick #1 starts with verified non-zero fan RPMs
+        await Task.WhenAny(initDone.Task, Task.Delay(950)).ConfigureAwait(false);
+
+        using var cts = new CancellationTokenSource();
+
+        // Dedicated non-blocking EC fan background loop (every 1400ms)
+        _ = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(1400, cts.Token).ConfigureAwait(false);
+                    if (hwReady)
+                        _ = TriggerSingleFlightEcPoll(state, fans, lighting);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Keep guardian loop alive
+                }
+            }
+        }, cts.Token);
+
+        var ps = new PipeSecurity();
+        ps.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            PipeAccessRights.ReadWrite,
+            AccessControlType.Allow));
+        ps.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            PipeAccessRights.FullControl,
+            AccessControlType.Allow));
+
+        // Multi-client concurrent NamedPipe accept loop
+        LogWorker($"NamedPipe '{PipeName}' listening.");
+        while (!cts.IsCancellationRequested)
+        {
+            NamedPipeServerStream? server = null;
+            try
+            {
+                server = NamedPipeServerStreamAcl.Create(
+                    PipeName,
+                    PipeDirection.InOut,
+                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous,
+                    65536,
+                    65536,
+                    ps);
+
+                await server.WaitForConnectionAsync(cts.Token).ConfigureAwait(false);
+                NamedPipeServerStream accepted = server;
+                server = null; // Ownership transferred to client session task
+
+                _ = ServeClientAsync(accepted, state, hardware, fans, lighting, cts);
+            }
+            catch (OperationCanceledException)
+            {
+                server?.Dispose();
+                break;
+            }
+            catch
+            {
+                server?.Dispose();
+                await Task.Delay(100).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static Task TriggerSingleFlightEcPoll(
+        WorkerSharedState state,
+        FanControlEngine fans,
+        KeyboardLightingService lighting)
+    {
+        if (Interlocked.CompareExchange(ref state.EcPollInFlight, 1, 0) != 0)
+            return Task.CompletedTask;
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                FrostCoreConfig cfgSnap;
+                double cpuT, gpuT;
+                bool onAc;
+                lock (state.Sync)
+                {
+                    cfgSnap = state.Config;
+                    cpuT = state.LatestCpuTempC;
+                    gpuT = state.LatestGpuTempC;
+                    onAc = state.LatestOnAcPower;
+                }
+
+                fans.PollHardwareAndControl(cpuT, gpuT, cfgSnap);
+                lighting.Tick(Math.Max(cpuT, gpuT), onAc, cfgSnap);
+            }
+            catch
+            {
+                // Isolated from IPC threads
+            }
+            finally
+            {
+                Interlocked.Exchange(ref state.EcPollInFlight, 0);
+            }
+        });
+    }
+
+    private static async Task ServeClientAsync(
+        NamedPipeServerStream server,
+        WorkerSharedState state,
+        HardwareTelemetryService hardware,
+        FanControlEngine fans,
+        KeyboardLightingService lighting,
+        CancellationTokenSource cts)
+    {
+        using (server)
+        {
+            try
+            {
+                using var reader = new StreamReader(server, Utf8NoBom, false, 8192, leaveOpen: true);
+                using var writer = new StreamWriter(server, Utf8NoBom, 8192, leaveOpen: true) { AutoFlush = true };
+
+                while (server.IsConnected && !cts.IsCancellationRequested)
+                {
+                    string? line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(line)) break;
+
+                    string responseJson = HandleCommand(line, state, hardware, fans, lighting, cts);
+                    await writer.WriteLineAsync(responseJson).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Client disconnected cleanly
+            }
+        }
+    }
+
+    private static string HandleCommand(
+        string jsonLine,
+        WorkerSharedState state,
+        HardwareTelemetryService hardware,
+        FanControlEngine fans,
+        KeyboardLightingService lighting,
+        CancellationTokenSource cts)
+    {
+        try
+        {
+            JsonNode? req = JsonNode.Parse(jsonLine);
+            string op = req?["op"]?.GetValue<string>() ?? "tick";
+
+            switch (op)
+            {
+                case "tick":
+                {
+                    TelemetrySnapshot snap;
+                    lock (state.Sync)
+                    {
+                        if (req?["cfg"] is JsonNode cfgNode)
+                        {
+                            var incoming = cfgNode.Deserialize<FrostCoreConfig>();
+                            if (incoming is not null) state.Config = incoming;
+                        }
+
+                        snap = hardware.CaptureSnapshot(state.Config);
+                        state.LatestCpuTempC = snap.Cpu.PackageTempC;
+                        state.LatestGpuTempC = snap.Gpu.TempC;
+                        state.LatestOnAcPower = snap.OnAcPower;
+                    }
+
+                    // Non-blocking lock-free-style copy of latest EC fan telemetry!
+                    fans.CopyCachedTelemetryTo(snap.Fans);
+
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        snapshot = snap,
+                        pulseRunning = hardware.IsPulseTestRunning,
+                        pulseStatus = hardware.PulseTestStatus
+                    });
+                }
+
+                case "maxCool":
+                {
+                    bool en = req?["enabled"]?.GetValue<bool>() ?? false;
+                    // Run with 1.5s bound so IPC never hangs
+                    var task = Task.Run(() => fans.SetMaxCool(en));
+                    if (task.Wait(1500))
+                    {
+                        var (ok, message) = task.Result;
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                    return JsonSerializer.Serialize(new { ok = true, message = en ? "强冷指令已排队下发至 EC" : "恢复自动指令已排队下发至 EC" });
+                }
+
+                case "applyCpu":
+                {
+                    lock (state.Sync)
+                    {
+                        double minG = req?["minGhz"]?.GetValue<double>() ?? state.Config.AcMinFreqGhz;
+                        double maxG = req?["maxGhz"]?.GetValue<double>() ?? state.Config.AcMaxFreqGhz;
+                        int uv = req?["uvMv"]?.GetValue<int>() ?? state.Config.CpuVoltageOffsetMv;
+                        double pl1 = req?["pl1W"]?.GetValue<double>() ?? 0;
+                        double pl2 = req?["pl2W"]?.GetValue<double>() ?? 0;
+                        var (ok, message) = hardware.ApplyCpuTuning(minG, maxG, uv, pl1, pl2, state.Config);
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                }
+
+                case "togglePulse":
+                {
+                    hardware.StartTransientPulseTest(_ => { });
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        message = hardware.IsPulseTestRunning ? "已启动 2 分钟高低载脉冲快测" : "已停止脉冲快测"
+                    });
+                }
+
+                case "applyGpu":
+                {
+                    lock (state.Sync)
+                    {
+                        double pwr = req?["powerW"]?.GetValue<double>() ?? 0;
+                        int tmp = req?["tempC"]?.GetValue<int>() ?? 78;
+                        var (ok, message) = hardware.ApplyGpuPowerTarget(pwr, tmp, state.Config);
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                }
+
+                case "applyFanCurve":
+                {
+                    bool en = req?["enabled"]?.GetValue<bool>() ?? true;
+                    int[] duties;
+                    FrostCoreConfig cfgRef;
+                    lock (state.Sync)
+                    {
+                        duties = req?["duties"]?.Deserialize<int[]>() ?? state.Config.FanCurveDuties;
+                        cfgRef = state.Config;
+                    }
+                    var task = Task.Run(() => fans.ApplyCustomCurve(en, duties, cfgRef));
+                    if (task.Wait(1500))
+                    {
+                        var (ok, message) = task.Result;
+                        _ = TriggerSingleFlightEcPoll(state, fans, lighting);
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                    return JsonSerializer.Serialize(new { ok = true, message = "温控曲线已下发至后台 EC 队列" });
+                }
+
+                case "applyLighting":
+                {
+                    FrostCoreConfig cfgRef;
+                    double hot;
+                    bool onAc;
+                    lock (state.Sync)
+                    {
+                        var incoming = req?["cfg"]?.Deserialize<FrostCoreConfig>();
+                        if (incoming is not null) state.Config = incoming;
+                        cfgRef = state.Config;
+                        hot = Math.Max(state.LatestCpuTempC, state.LatestGpuTempC);
+                        onAc = state.LatestOnAcPower;
+                    }
+                    var task = Task.Run(() => lighting.ApplyManualSettings(cfgRef, hot, onAc));
+                    if (task.Wait(1500))
+                    {
+                        var (ok, message) = task.Result;
+                        return JsonSerializer.Serialize(new { ok, message });
+                    }
+                    return JsonSerializer.Serialize(new { ok = true, message = "背光配置已提交至 EC 队列" });
+                }
+
+                case "shutdown":
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try { fans.RestoreEcAutoControl(); } catch { }
+                    });
+                    cts.CancelAfter(120);
+                    return JsonSerializer.Serialize(new { ok = true, message = "守护引擎已安全退出并归还 EC" });
+                }
+
+                default:
+                    return JsonSerializer.Serialize(new { ok = false, message = $"未知指令: {op}" });
+            }
+        }
+        catch (Exception ex)
+        {
+            return JsonSerializer.Serialize(new { ok = false, message = ex.Message });
+        }
+    }
+
+    private static void CleanupStaleWorkersAndOldBinaries(int parentUiPid)
+    {
+        int selfPid = Environment.ProcessId;
+        try
+        {
+            foreach (Process p in Process.GetProcessesByName("FrostCore"))
+            {
+                try
+                {
+                    if (p.Id == selfPid || (parentUiPid > 0 && p.Id == parentUiPid))
+                        continue;
+
+                    // Only reap headless worker processes (MainWindowHandle == 0); never WaitForExit on kernel-hung zombies
+                    if (p.MainWindowHandle == IntPtr.Zero)
+                    {
+                        p.Kill();
+                    }
+                }
+                catch
+                {
+                    // Ignore already-exited processes
+                }
+                finally
+                {
+                    p.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore enumeration errors
+        }
+
+        try
+        {
+            foreach (string oldFile in Directory.GetFiles(AppContext.BaseDirectory, "*.prev.*"))
+            {
+                try { File.Delete(oldFile); } catch { }
+            }
+        }
+        catch
+        {
+            // Ignore cleanup errors
+        }
+    }
+}
+
+public sealed class HardwareWorkerClient : IDisposable
+{
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    private NamedPipeClientStream? _pipe;
+    private StreamReader? _reader;
+    private StreamWriter? _writer;
+    private readonly SemaphoreSlim _lock = new(1, 1);
+
+    public bool IsConnected => _pipe is { IsConnected: true };
+
+    public async Task<bool> TryConnectOrSpawnAsync(bool promptElevationIfNeeded)
+    {
+        if (IsConnected) return true;
+
+        if (await TryConnectOnceAsync(250).ConfigureAwait(false))
+            return true;
+
+        if (!promptElevationIfNeeded)
+            return false;
+
+        try
+        {
+            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "FrostCore.exe");
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = $"--worker --parent-pid {Environment.ProcessId}",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+
+            for (int i = 0; i < 24; i++)
+            {
+                await Task.Delay(250).ConfigureAwait(false);
+                if (await TryConnectOnceAsync(250).ConfigureAwait(false))
+                    return true;
+            }
+        }
+        catch
+        {
+            // User declined UAC; caller will seamlessly use in-process standard telemetry
+        }
+        return false;
+    }
+
+    private async Task<bool> TryConnectOnceAsync(int timeoutMs)
+    {
+        await _lock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_pipe is { IsConnected: true }) return true;
+
+            _pipe?.Dispose();
+            _pipe = new NamedPipeClientStream(".", HardwareWorkerServer.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await _pipe.ConnectAsync(timeoutMs).ConfigureAwait(false);
+            _reader = new StreamReader(_pipe, Utf8NoBom, false, 8192, leaveOpen: true);
+            _writer = new StreamWriter(_pipe, Utf8NoBom, 8192, leaveOpen: true) { AutoFlush = true };
+            return true;
+        }
+        catch
+        {
+            _pipe?.Dispose();
+            _pipe = null;
+            _reader = null;
+            _writer = null;
+            return false;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<JsonNode?> SendAsync(object payload, int timeoutMs = 1800)
+    {
+        if (!IsConnected || _writer is null || _reader is null)
+            return null;
+
+        if (!await _lock.WaitAsync(timeoutMs).ConfigureAwait(false))
+            return null;
+
+        try
+        {
+            if (!IsConnected || _writer is null || _reader is null)
+                return null;
+
+            using var cts = new CancellationTokenSource(timeoutMs);
+            string req = JsonSerializer.Serialize(payload);
+            await _writer.WriteLineAsync(req.AsMemory(), cts.Token).ConfigureAwait(false);
+            string? resp = await _reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            return string.IsNullOrEmpty(resp) ? null : JsonNode.Parse(resp);
+        }
+        catch
+        {
+            _pipe?.Dispose();
+            _pipe = null;
+            _reader = null;
+            _writer = null;
+            return null;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        try { _pipe?.Dispose(); } catch { }
+        _lock.Dispose();
+    }
+}

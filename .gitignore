@@ -1,0 +1,30 @@
+## .NET / Visual Studio / Rider
+bin/
+obj/
+out/
+publish/
+artifacts/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+
+## Logs & Runtime State
+*.log
+boot.lock
+Applying.lock
+TestResults/
+coverage/
+
+## OS & Temp
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.tmp
+*.bak

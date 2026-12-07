@@ -1,0 +1,1534 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FrostCore 冰核</title>
+  <style>
+    :root {
+      --bg-root: #090b0f;
+      --bg-chassis: #0c0e12;
+      --bg-panel-top: #141820;
+      --bg-panel-bot: #0f1218;
+      --bg-well: #080a0e;
+      --ink-hi: #f2f4f8;
+      --ink-mid: #9aa3b5;
+      --ink-low: #6d7687;
+      --ink-dim: #464e5e;
+      --cryo: #7ce7ff;
+      --mint: #32d74b;
+      --amber: #ffb020;
+      --crimson: #ff453a;
+      --hairline: rgba(255, 255, 255, 0.065);
+    }
+
+    * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background-color: var(--bg-chassis);
+      color: var(--ink-hi);
+      font-family: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      font-size: 13px;
+    }
+
+    .mono {
+      font-family: "Cascadia Mono", "Consolas", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      background-image: radial-gradient(ellipse 75% 40% at 50% -15%, rgba(124, 231, 255, 0.06), transparent 70%);
+    }
+
+    /* Top Frameless Command Bar */
+    .titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: #090b0f;
+      border-bottom: 1px solid var(--hairline);
+      flex-shrink: 0;
+    }
+    .drag-region {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      cursor: move;
+      flex: 1;
+      min-width: 170px;
+    }
+    .brand-mark {
+      width: 30px; height: 30px;
+      border-radius: 7px;
+      background: #141821;
+      border: 1px solid rgba(255,255,255,0.10);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-title { font-weight: 700; font-size: 13px; letter-spacing: 0.04em; color: #fff; }
+    .brand-sub { font-size: 11px; color: var(--ink-low); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+
+    /* Workspace Tabs */
+    .ws-dock {
+      background: var(--bg-well);
+      border: 1px solid rgba(255,255,255,0.05);
+      border-radius: 10px;
+      padding: 3px;
+      display: flex;
+      gap: 3px;
+    }
+    .ws-tab {
+      background: transparent;
+      border: none;
+      color: var(--ink-low);
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.16s ease;
+      font-family: inherit;
+    }
+    .ws-tab:hover { color: var(--ink-hi); }
+    .ws-tab.active {
+      color: var(--ink-hi);
+      background: #1a202b;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.09), 0 2px 6px rgba(0,0,0,0.4);
+    }
+    .ws-tab .idx { color: var(--ink-dim); font-size: 11px; }
+    .ws-tab.active .idx { color: var(--cryo); }
+
+    /* Right Quick Actions & Window Buttons */
+    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .prof-group {
+      background: var(--bg-well);
+      border: 1px solid rgba(255,255,255,0.05);
+      border-radius: 9px;
+      padding: 3px;
+      display: flex;
+      gap: 2px;
+    }
+    .prof-btn {
+      background: transparent; border: none;
+      color: var(--ink-low);
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.16s ease;
+    }
+    .prof-btn:hover { color: var(--ink-hi); }
+    .prof-btn.active {
+      background: var(--cryo);
+      color: #05080c;
+      box-shadow: 0 0 14px rgba(124, 231, 255, 0.28);
+    }
+
+    .jet-btn {
+      background: linear-gradient(180deg, #151922, #10131a);
+      border: 1px solid var(--hairline);
+      color: var(--ink-mid);
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: inherit;
+      transition: border-color 0.18s ease, color 0.18s ease;
+    }
+    .jet-btn:hover { border-color: rgba(255,255,255,0.2); color: #fff; }
+    .jet-btn.on { border-color: rgba(124,231,255,0.5); color: var(--cryo); }
+
+    .win-controls { display: flex; align-items: center; gap: 3px; margin-left: 4px; }
+    .win-btn {
+      width: 28px; height: 26px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--ink-low);
+      cursor: pointer;
+      font-size: 13px;
+      display: flex; align-items: center; justify-content: center;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .win-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .win-btn.close:hover { background: #e11d48; color: #fff; }
+
+    /* Scrollable Main Viewport */
+    .viewport {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+    }
+    .viewport::-webkit-scrollbar { width: 6px; }
+    .viewport::-webkit-scrollbar-thumb { background: #202634; border-radius: 3px; }
+
+    /* Surface Primitives */
+    .panel {
+      background: linear-gradient(180deg, var(--bg-panel-top) 0%, var(--bg-panel-bot) 100%);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 6px 18px rgba(0, 0, 0, 0.32);
+    }
+    .well {
+      background: var(--bg-well);
+      border: 1px solid rgba(255, 255, 255, 0.048);
+      border-radius: 10px;
+      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.62);
+    }
+    .micro {
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink-low);
+      font-weight: 700;
+    }
+
+    /* Layout Grids */
+    .bento-top { display: grid; grid-template-columns: 7fr 5fr; gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .core-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 7px; }
+    .gpu-split { display: grid; grid-template-columns: 5fr 7fr; gap: 14px; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .hidden { display: none !important; }
+
+    /* VU LED Bar */
+    .vu-strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 9px; }
+    .vu-seg { border-radius: 1.5px; background: rgba(255,255,255,0.055); }
+
+    /* Faders & Switches */
+    input[type="range"].fader {
+      -webkit-appearance: none; appearance: none;
+      width: 100%; height: 4px;
+      background: #1e2431; border-radius: 2px; outline: none;
+    }
+    input[type="range"].fader::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 14px; height: 20px; border-radius: 3px;
+      background: linear-gradient(180deg, #f8fafc 0%, #cbd5e1 100%);
+      border: 1px solid #090b0f;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.75);
+      cursor: ew-resize;
+    }
+    input[type="range"].fader::-webkit-slider-thumb:hover { background: var(--cryo); }
+
+    .btn-primary {
+      background: var(--cryo); color: #05080c;
+      border: none; border-radius: 8px;
+      padding: 8px 15px; font-size: 12px; font-weight: 700;
+      cursor: pointer; font-family: inherit;
+      transition: filter 0.15s ease;
+    }
+    .btn-primary:hover { filter: brightness(1.1); }
+    .btn-ghost {
+      background: var(--bg-well); color: var(--ink-hi);
+      border: 1px solid var(--hairline); border-radius: 8px;
+      padding: 8px 13px; font-size: 12px; font-weight: 600;
+      cursor: pointer; font-family: inherit;
+    }
+    .btn-ghost:hover { border-color: rgba(255,255,255,0.22); }
+
+    .hw-toggle {
+      position: relative; width: 36px; height: 20px;
+      background: #1a1e28; border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 999px; cursor: pointer; flex-shrink: 0;
+    }
+    .hw-toggle::after {
+      content: ""; position: absolute; top: 2px; left: 2px;
+      width: 14px; height: 14px; border-radius: 50%;
+      background: var(--ink-low); transition: transform 0.18s ease, background 0.18s ease;
+    }
+    .hw-toggle.on { background: rgba(124,231,255,0.16); border-color: rgba(124,231,255,0.55); }
+    .hw-toggle.on::after { transform: translateX(16px); background: var(--cryo); }
+
+    /* Keyboard Deck */
+    .kb-deck { display: grid; grid-template-columns: 4fr 5fr 3fr; gap: 10px; }
+    .kb-zone { padding: 8px; border-radius: 10px; display: grid; gap: 5px; transition: background 0.25s ease; }
+    .kb-z-l { grid-template-columns: repeat(5, 1fr); }
+    .kb-z-m { grid-template-columns: repeat(6, 1fr); }
+    .kb-z-r { grid-template-columns: repeat(3, 1fr); }
+    .k-cap {
+      background: #11141c; border: 1px solid rgba(255,255,255,0.09);
+      border-bottom-width: 2px; border-radius: 4px; height: 29px;
+      font-size: 11px; font-weight: 600; color: #cfd6e4;
+      display: flex; align-items: center; justify-content: center;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .span-2 { grid-column: span 2; }
+    .span-3 { grid-column: span 3; }
+
+    /* Footer Status Bar */
+    .statusbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 18px; background: #080a0d;
+      border-top: 1px solid var(--hairline);
+      font-size: 11px; color: var(--ink-low); flex-shrink: 0;
+    }
+    .status-left { display: flex; align-items: center; gap: 16px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .spin { animation: spin 0.85s linear infinite; }
+
+    @media (max-width: 960px) {
+      .bento-top, .grid-2, .gpu-split { grid-template-columns: 1fr; }
+      .core-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- ==================== TOP COMMAND BAR ==================== -->
+    <header class="titlebar">
+      <div class="drag-region" id="drag-bar">
+        <div class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7ce7ff" stroke-width="2">
+            <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </div>
+        <div style="min-width:0">
+          <div class="brand-title">FROSTCORE <span style="color:#7c8596;font-weight:500">冰核</span></div>
+          <div class="brand-sub mono" id="hdr-hw-summary">正在初始化硬件传感器...</div>
+        </div>
+      </div>
+
+      <nav class="ws-dock">
+        <button class="ws-tab active" id="tab-telemetry" onclick="setTab('telemetry')"><span class="mono idx">01</span>概览监测</button>
+        <button class="ws-tab" id="tab-cpu" onclick="setTab('cpu')"><span class="mono idx">02</span>处理器调校</button>
+        <button class="ws-tab" id="tab-gpu" onclick="setTab('gpu')"><span class="mono idx">03</span>显卡与曲线</button>
+        <button class="ws-tab" id="tab-thermal" onclick="setTab('thermal')"><span class="mono idx">04</span>风道温控</button>
+        <button class="ws-tab" id="tab-matrix" onclick="setTab('matrix')"><span class="mono idx">05</span>背光矩阵</button>
+      </nav>
+
+      <div class="top-actions">
+        <div class="prof-group">
+          <button class="prof-btn" id="m-eco" onclick="sendPreset('eco')">静音</button>
+          <button class="prof-btn active" id="m-frost" onclick="sendPreset('frost')">冰核</button>
+          <button class="prof-btn" id="m-apex" onclick="sendPreset('apex')">极速</button>
+        </div>
+
+        <button class="jet-btn" id="btn-jet" onclick="postCmd({cmd:'toggleMaxCool'})">
+          <svg id="jet-rotor" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 12c0-3 2.5-5 5-5s5 2 5 5M12 12c3 0 5 2.5 5 5s-2 5-5 5M12 12c0 3-2.5 5-5 5s-5-2-5-5M12 12c-3 0-5-2.5-5-5s2-5 5-5"/>
+          </svg>
+          <span id="jet-lbl">强冷 OFF</span>
+        </button>
+
+        <div class="win-controls">
+          <button class="win-btn" title="最小化" onclick="postCmd({cmd:'windowControl',action:'min'})">&#8212;</button>
+          <button class="win-btn" title="最大化/还原" onclick="postCmd({cmd:'windowControl',action:'max'})">&#9633;</button>
+          <button class="win-btn close" title="最小化到系统托盘" onclick="postCmd({cmd:'windowControl',action:'tray'})">&#10005;</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== MAIN VIEWPORT ==================== -->
+    <main class="viewport">
+
+      <!-- 01: TELEMETRY OVERVIEW -->
+      <section id="view-telemetry" class="stack">
+        <div class="bento-top">
+
+          <!-- Left: Dual 45-Tick Dials + Per-Core Matrix -->
+          <div class="panel stack" style="justify-content:space-between">
+            <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:10px">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="micro">PROCESSOR &amp; GRAPHICS CORE</span>
+                <span class="mono" id="tag-cpu-arch" style="font-size:11px;padding:2px 7px;border-radius:4px;background:rgba(255,255,255,0.05);color:#cfd6e4">--</span>
+              </div>
+              <div class="mono" style="font-size:12px">
+                <span style="color:var(--ink-low)">OFFSET </span>
+                <span id="hero-uv-tag" style="color:var(--cryo);font-weight:700">-75 mV</span>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <!-- CPU Gauge -->
+              <div class="well" style="padding:12px;display:flex;align-items:center;gap:14px">
+                <canvas id="cpuDialCanvas" width="112" height="112" style="width:112px;height:112px;flex-shrink:0"></canvas>
+                <div style="flex:1;min-width:0">
+                  <div class="micro">CPU PACKAGE</div>
+                  <div style="margin:3px 0 6px">
+                    <span id="hero-cpu-ghz" class="mono" style="font-size:23px;font-weight:700;color:#fff">--</span>
+                    <span class="mono" style="font-size:12px;color:var(--ink-low)">GHz</span>
+                  </div>
+                  <div class="mono" style="font-size:11.5px;border-top:1px solid var(--hairline);padding-top:6px;display:grid;gap:3px">
+                    <div class="row-between"><span style="color:var(--ink-low)">POWER</span><span id="hero-cpu-w">-- W</span></div>
+                    <div class="row-between"><span style="color:var(--ink-low)">CORE VID</span><span id="hero-cpu-v">-- V</span></div>
+                    <div class="row-between"><span style="color:var(--ink-low)">LOAD</span><span id="hero-cpu-u" style="color:var(--cryo)">-- %</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- GPU Gauge -->
+              <div class="well" style="padding:12px;display:flex;align-items:center;gap:14px">
+                <canvas id="gpuDialCanvas" width="112" height="112" style="width:112px;height:112px;flex-shrink:0"></canvas>
+                <div style="flex:1;min-width:0">
+                  <div class="row-between">
+                    <span class="micro" id="hero-gpu-short">DISCRETE GPU</span>
+                    <span class="mono" id="hero-gpu-pstate" style="font-size:11px;color:var(--mint)">P8</span>
+                  </div>
+                  <div style="margin:3px 0 6px">
+                    <span id="hero-gpu-mhz" class="mono" style="font-size:23px;font-weight:700;color:#fff">--</span>
+                    <span class="mono" style="font-size:12px;color:var(--ink-low)">MHz</span>
+                  </div>
+                  <div class="mono" style="font-size:11.5px;border-top:1px solid var(--hairline);padding-top:6px;display:grid;gap:3px">
+                    <div class="row-between"><span style="color:var(--ink-low)">POWER</span><span id="hero-gpu-w" style="color:var(--mint)">-- W</span></div>
+                    <div class="row-between"><span style="color:var(--ink-low)">VBIOS MAX</span><span id="hero-gpu-maxw">-- W</span></div>
+                    <div class="row-between"><span style="color:var(--ink-low)">VRAM</span><span id="hero-gpu-vram">--</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="row-between" style="margin-bottom:7px">
+                <span class="micro">PER-CORE LIVE CLOCKS</span>
+                <span id="hero-window-lbl" class="mono" style="font-size:11.5px;color:var(--ink-low)">WINDOW: --</span>
+              </div>
+              <div id="core-bars" class="core-grid"></div>
+            </div>
+          </div>
+
+          <!-- Right: Power VU + Memory & Fans -->
+          <div class="stack" style="justify-content:space-between">
+
+            <div class="panel stack" style="gap:11px">
+              <div class="row-between">
+                <span class="micro">POWER ENVELOPE</span>
+                <span id="tag-vbios" class="mono" style="font-size:11.5px;color:var(--ink-low)">VBIOS: --</span>
+              </div>
+
+              <div>
+                <div class="row-between mono" style="font-size:11.5px;margin-bottom:5px">
+                  <span style="color:var(--ink-mid)">CPU PACKAGE DRAW</span>
+                  <span id="vu-cpu-txt">-- W</span>
+                </div>
+                <div id="vu-cpu" class="vu-strip"></div>
+              </div>
+
+              <div>
+                <div class="row-between mono" style="font-size:11.5px;margin-bottom:5px">
+                  <span style="color:var(--ink-mid)">GPU BOARD DRAW</span>
+                  <span id="vu-gpu-txt" style="color:var(--mint)">-- W</span>
+                </div>
+                <div id="vu-gpu" class="vu-strip"></div>
+              </div>
+
+              <div class="well row-between" style="padding:8px 11px;font-size:11.5px">
+                <span style="color:var(--ink-mid)">GPU 电源档位诊断</span>
+                <span id="diag-pstate" class="mono" style="color:var(--mint)">正在检测...</span>
+              </div>
+            </div>
+
+            <div class="panel stack" style="gap:11px;flex:1;justify-content:space-between">
+              <div class="row-between">
+                <span class="micro">MEMORY &amp; EC TURBINES</span>
+                <span id="mem-spec-hdr" class="mono" style="font-size:11.5px;color:var(--ink-mid)">DDR4</span>
+              </div>
+
+              <div class="well" style="padding:10px 12px">
+                <div class="row-between" style="margin-bottom:6px">
+                  <span class="mono" style="font-size:17px;font-weight:700"><span id="mem-used">--</span> <small style="font-size:12px;color:var(--ink-low);font-weight:400">/ <span id="mem-total">--</span> GB</small></span>
+                  <span id="mem-meta" class="mono" style="font-size:11.5px;color:var(--cryo)">--% · 1.20V</span>
+                </div>
+                <div id="mem-slots" class="grid-2 mono" style="font-size:11px;color:var(--ink-mid);gap:6px"></div>
+              </div>
+
+              <div class="grid-2" style="gap:10px">
+                <div class="well row-between" style="padding:9px 11px;cursor:pointer" onclick="if(!lastElevated) postCmd({cmd:'requestElevation'})" title="实时 CPU 涡轮转速与占空比">
+                  <div>
+                    <div class="micro">FAN 1 · CPU</div>
+                    <div id="tele-fan1" class="mono" style="font-size:14px;font-weight:700;margin-top:2px">-- RPM</div>
+                  </div>
+                  <span id="tele-fan1-pct" class="mono" style="font-size:12px;color:var(--cryo)">--%</span>
+                </div>
+                <div class="well row-between" style="padding:9px 11px;cursor:pointer" onclick="if(!lastElevated) postCmd({cmd:'requestElevation'})" title="实时 GPU 涡轮转速与占空比">
+                  <div>
+                    <div class="micro">FAN 2 · GPU</div>
+                    <div id="tele-fan2" class="mono" style="font-size:14px;font-weight:700;margin-top:2px">-- RPM</div>
+                  </div>
+                  <span id="tele-fan2-pct" class="mono" style="font-size:12px;color:var(--mint)">--%</span>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- Bottom Oscilloscope -->
+        <div class="panel stack" style="gap:9px">
+          <div class="row-between">
+            <div style="display:flex;align-items:center;gap:12px">
+              <span class="micro">LIVE THERMAL OSCILLOSCOPE (60S)</span>
+              <span id="scope-readout" class="mono" style="font-size:11.5px;color:var(--cryo)">悬停波形可精确读数</span>
+            </div>
+            <div class="mono" style="display:flex;gap:16px;font-size:11.5px">
+              <span><i style="display:inline-block;width:10px;height:2px;background:var(--cryo);vertical-align:middle;margin-right:5px"></i>CPU °C</span>
+              <span style="color:var(--ink-mid)"><i style="display:inline-block;width:10px;height:2px;background:var(--mint);vertical-align:middle;margin-right:5px"></i>GPU °C</span>
+              <span id="throttle-flag" style="color:var(--mint)">过热/限功降频: 无</span>
+            </div>
+          </div>
+          <div class="well" style="padding:6px">
+            <canvas id="scopeCanvas" height="136" style="width:100%;display:block;cursor:crosshair"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02: CPU PRECISION TUNING -->
+      <section id="view-cpu" class="stack hidden">
+        <div class="grid-2">
+
+          <div class="panel stack" style="gap:16px">
+            <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px">
+              <div>
+                <div class="micro">SPEEDSHIFT OPERATING WINDOW</div>
+                <div style="font-size:15px;font-weight:700;margin-top:2px">精准频率上下限区间锁</div>
+              </div>
+              <span class="mono" style="font-size:11px;padding:3px 8px;border-radius:5px;background:rgba(255,255,255,0.04);color:var(--cryo)">自动取整补偿</span>
+            </div>
+
+            <div class="well" style="padding:13px">
+              <div class="row-between mono" style="font-size:12px;margin-bottom:8px">
+                <span style="color:var(--ink-low)">ACTIVE BAND</span>
+                <span id="band-summary" style="color:var(--cryo);font-weight:700">3.50 GHz ━━━ 4.10 GHz</span>
+              </div>
+              <div style="position:relative;height:18px;background:#12161f;border-radius:4px;overflow:hidden;border:1px solid var(--hairline)">
+                <div id="band-fill" style="position:absolute;top:0;bottom:0;background:rgba(124,231,255,0.25);border-left:2px solid var(--cryo);border-right:2px solid var(--cryo);left:73%;width:16%"></div>
+              </div>
+              <div class="row-between mono" style="font-size:11px;color:var(--ink-dim);margin-top:6px">
+                <span>0.8G</span><span>1.5G</span><span>2.3G</span><span>3.1G</span><span>3.8G</span><span>4.5G</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:7px">
+                <span style="color:var(--ink-mid)">最低驻留频率 (插电模式)</span>
+                <span id="cpu-min-val" class="mono" style="font-weight:700">3.50 GHz</span>
+              </div>
+              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="3.5" oninput="syncCpuUi()" class="fader" />
+            </div>
+
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:7px">
+                <span style="color:var(--ink-mid)">最高睿频封顶 (插电 &amp; 电池)</span>
+                <span id="cpu-max-val" class="mono" style="font-weight:700">4.10 GHz</span>
+              </div>
+              <input id="in-cpu-max" type="range" min="1.6" max="4.5" step="0.1" value="4.1" oninput="syncCpuUi()" class="fader" />
+            </div>
+          </div>
+
+          <div class="panel stack" style="gap:16px">
+            <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px">
+              <div>
+                <div class="micro">VOLTAGE &amp; CLOCK TUNING</div>
+                <div style="font-size:15px;font-weight:700;margin-top:2px">核心电压偏移与倍频能力</div>
+              </div>
+              <span class="mono" style="font-size:11px;padding:3px 8px;border-radius:5px;background:rgba(255,255,255,0.04);color:var(--ink-mid)">核心 / 缓存同步</span>
+            </div>
+
+            <div class="well" style="padding:13px">
+              <div class="row-between mono" style="font-size:12px;margin-bottom:8px">
+                <span style="color:var(--ink-low)">VOLTAGE OFFSET</span>
+                <span id="uv-readout" style="color:var(--cryo);font-weight:700">-75 mV (-0.075 V)</span>
+              </div>
+              <div style="position:relative;height:18px;background:#12161f;border-radius:4px;overflow:hidden;border:1px solid var(--hairline)">
+                <div style="position:absolute;top:0;bottom:0;left:75%;width:1px;background:rgba(255,255,255,0.4);z-index:2"></div>
+                <div id="uv-bar" style="position:absolute;top:3px;bottom:3px;background:var(--cryo);left:37.5%;width:37.5%"></div>
+              </div>
+              <div class="row-between mono" style="font-size:11px;color:var(--ink-dim);margin-top:6px">
+                <span>-150mV</span><span>-100mV</span><span>-50mV</span><span style="color:#cfd6e4">0mV</span><span>+50mV</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:7px">
+                <span style="color:var(--ink-mid)">偏移调节 (向左降压降温 / 向右超频补压)</span>
+                <span class="mono" style="color:var(--ink-low)">步进 5 mV</span>
+              </div>
+              <input id="in-cpu-uv" type="range" min="-150" max="50" step="5" value="-75" oninput="syncCpuUi()" class="fader" />
+            </div>
+
+            <div class="well row-between" style="padding:11px 13px;font-size:12px">
+              <div>
+                <div style="font-weight:600;color:#cfd6e4">处理器倍频规格</div>
+                <div id="cpu-mult-note" style="color:var(--ink-low);font-size:11.5px;margin-top:2px">单核最高 4.50 GHz · 未锁频型号自动展开倍频超频滑块</div>
+              </div>
+              <span class="mono" style="color:var(--cryo);font-weight:700">AUTO</span>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="panel stack" style="gap:14px">
+          <div class="grid-2">
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:7px">
+                <span style="color:var(--ink-mid)">长时持续功耗上限 (PL1)</span>
+                <span id="cpu-pl1-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
+              </div>
+              <input id="in-cpu-pl1" type="range" min="35" max="155" step="5" value="155" oninput="syncCpuUi()" class="fader" />
+            </div>
+            <div>
+              <div class="row-between" style="font-size:12px;margin-bottom:7px">
+                <span style="color:var(--ink-mid)">短时爆发功耗上限 (PL2)</span>
+                <span id="cpu-pl2-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
+              </div>
+              <input id="in-cpu-pl2" type="range" min="45" max="155" step="5" value="155" oninput="syncCpuUi()" class="fader" />
+            </div>
+          </div>
+
+          <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px">
+              <div id="tog-autoboot" class="hw-toggle" onclick="toggleAutoBoot()"></div>
+              <span style="font-size:12px;color:var(--ink-mid)">启动时自动应用当前配置 (受 60 秒 boot.lock 崩溃熔断保护)</span>
+            </div>
+            <div style="display:flex;gap:9px">
+              <button class="btn-ghost" id="btn-pulse" onclick="postCmd({cmd:'togglePulseTest'})">2分钟高低载脉冲快测</button>
+              <button class="btn-primary" onclick="submitCpuTuning()">立即应用配置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03: GPU OVERCLOCK & V/F CURVE -->
+      <section id="view-gpu" class="stack hidden">
+        <div class="gpu-split">
+          <div class="panel stack" style="justify-content:space-between;gap:16px">
+            <div>
+              <div class="row-between">
+                <span class="micro">GRAPHICS PROCESSOR</span>
+                <span id="gpu-vbios-lbl" class="mono" style="font-size:11.5px;color:var(--mint)">VBIOS --</span>
+              </div>
+              <div id="gpu-full-name" style="font-size:17px;font-weight:700;margin:4px 0 10px">NVIDIA GeForce GPU</div>
+              <div class="well grid-3 mono" style="padding:10px;text-align:center;font-size:11.5px">
+                <div><div style="color:var(--ink-low)">DEFAULT</div><div id="gpu-def-w" style="margin-top:3px">-- W</div></div>
+                <div><div style="color:var(--ink-low)">VBIOS MAX</div><div id="gpu-max-w" style="margin-top:3px;color:var(--mint)">-- W</div></div>
+                <div><div style="color:var(--ink-low)">BUS</div><div id="gpu-bus-txt" style="margin-top:3px">PCIe</div></div>
+              </div>
+            </div>
+
+            <div class="stack" style="gap:13px">
+              <div>
+                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">核心频率超频偏移</span><span id="g-core-lbl" class="mono" style="color:var(--cryo);font-weight:700">+0 MHz</span></div>
+                <input id="in-g-core" type="range" min="-150" max="200" step="10" value="0" oninput="syncGpuUi()" class="fader" />
+              </div>
+              <div>
+                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">显存频率超频偏移</span><span id="g-mem-lbl" class="mono" style="color:var(--cryo);font-weight:700">+0 MHz</span></div>
+                <input id="in-g-mem" type="range" min="0" max="600" step="25" value="0" oninput="syncGpuUi()" class="fader" />
+              </div>
+              <div>
+                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">目标最高功耗上限 (原生 + 闭环锁频双通道)</span><span id="g-pwr-lbl" class="mono" style="font-weight:700">135 W</span></div>
+                <input id="in-g-pwr" type="range" min="60" max="135" step="5" value="135" oninput="syncGpuUi()" class="fader" />
+              </div>
+              <div>
+                <div class="row-between" style="font-size:12px;margin-bottom:6px"><span style="color:var(--ink-mid)">目标温度墙 (超温自动收窄功耗)</span><span id="g-tmp-lbl" class="mono" style="font-weight:700">78 °C</span></div>
+                <input id="in-g-tmp" type="range" min="65" max="87" step="1" value="78" oninput="syncGpuUi()" class="fader" />
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button class="btn-ghost" onclick="loadGpuSweetSpot()">甜点降压曲线预设</button>
+              <button class="btn-primary" onclick="submitGpuTuning()">应用显卡限制</button>
+            </div>
+          </div>
+
+          <div class="panel stack" style="justify-content:space-between">
+            <div class="row-between">
+              <div>
+                <div class="micro">VOLTAGE / FREQUENCY BOOST CURVE</div>
+                <div style="font-size:14px;font-weight:700;margin-top:2px">实时 V/F 电压频率曲线预览</div>
+              </div>
+              <div class="mono" style="font-size:11.5px;display:flex;gap:14px">
+                <span style="color:var(--ink-low)">┅ 默认曲线</span>
+                <span style="color:var(--cryo)">━ 目标曲线</span>
+              </div>
+            </div>
+            <div class="well" style="padding:8px;flex:1">
+              <canvas id="vfCanvas" height="250" style="width:100%;display:block"></canvas>
+            </div>
+            <div class="mono row-between" style="font-size:11.5px;color:var(--ink-low)">
+              <span>支持未锁卡直接设瓦数 &amp; 锁 VBIOS 笔记本闭环动态锁频限功</span>
+              <span style="color:var(--mint)">NVML 实时驱动控制</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04: THERMAL FAN CURVE -->
+      <section id="view-thermal" class="stack hidden">
+        <!-- Live Dual-Turbine Telemetry Readout Deck -->
+        <div class="grid-3" style="gap:14px">
+          <div class="panel stack" style="gap:10px;padding:14px 16px">
+            <div class="row-between">
+              <div style="display:flex;align-items:center;gap:7px">
+                <svg id="th-rotor-cpu" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7ce7ff" stroke-width="2.1">
+                  <path d="M12 12c0-3 2.5-5 5-5s5 2 5 5M12 12c3 0 5 2.5 5 5s-2 5-5 5M12 12c0 3-2.5 5-5 5s-5-2-5-5M12 12c-3 0-5-2.5-5-5s2-5 5-5"/>
+                </svg>
+                <span class="micro">FAN 1 · CPU TURBINE</span>
+              </div>
+              <span id="th-fan1-temp" class="mono" style="font-size:11.5px;color:var(--ink-mid)">CPU --°C</span>
+            </div>
+            <div class="row-between" style="align-items:baseline">
+              <div>
+                <span id="th-fan1-rpm" class="mono" style="font-size:24px;font-weight:700;color:#fff">--</span>
+                <span class="mono" style="font-size:12px;color:var(--ink-low)">RPM</span>
+              </div>
+              <span id="th-fan1-duty" class="mono" style="font-size:13px;font-weight:700;color:var(--cryo);padding:2px 8px;border-radius:5px;background:rgba(124,231,255,0.09)">--%</span>
+            </div>
+            <div id="vu-fan1" class="vu-strip" style="height:7px"></div>
+          </div>
+
+          <div class="panel stack" style="gap:10px;padding:14px 16px">
+            <div class="row-between">
+              <div style="display:flex;align-items:center;gap:7px">
+                <svg id="th-rotor-gpu" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#32d74b" stroke-width="2.1">
+                  <path d="M12 12c0-3 2.5-5 5-5s5 2 5 5M12 12c3 0 5 2.5 5 5s-2 5-5 5M12 12c0 3-2.5 5-5 5s-5-2-5-5M12 12c-3 0-5-2.5-5-5s2-5 5-5"/>
+                </svg>
+                <span class="micro">FAN 2 · GPU TURBINE</span>
+              </div>
+              <span id="th-fan2-temp" class="mono" style="font-size:11.5px;color:var(--ink-mid)">GPU --°C</span>
+            </div>
+            <div class="row-between" style="align-items:baseline">
+              <div>
+                <span id="th-fan2-rpm" class="mono" style="font-size:24px;font-weight:700;color:#fff">--</span>
+                <span class="mono" style="font-size:12px;color:var(--ink-low)">RPM</span>
+              </div>
+              <span id="th-fan2-duty" class="mono" style="font-size:13px;font-weight:700;color:var(--mint);padding:2px 8px;border-radius:5px;background:rgba(50,215,75,0.10)">--%</span>
+            </div>
+            <div id="vu-fan2" class="vu-strip" style="height:7px"></div>
+          </div>
+
+          <div class="panel stack" style="gap:9px;padding:14px 16px;justify-content:space-between">
+            <div class="row-between">
+              <span class="micro">EC CONTROL AUTHORITY</span>
+              <span id="th-provider-tag" class="mono" style="font-size:11px;color:var(--cryo)">EC WMI</span>
+            </div>
+            <div>
+              <div id="th-ec-mode" style="font-size:15px;font-weight:700;color:#fff">主板 EC 自动温控</div>
+              <div id="th-ec-fw" class="mono" style="font-size:11.5px;color:var(--ink-low);margin-top:4px">正在同步主板固件版本...</div>
+            </div>
+            <div class="row-between mono" style="font-size:11px;border-top:1px solid var(--hairline);padding-top:7px">
+              <span style="color:var(--ink-low)">联动热源峰值</span>
+              <span id="th-hotspot-txt" style="color:var(--mint);font-weight:700">-- °C</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel stack">
+          <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px;flex-wrap:wrap">
+            <div>
+              <div class="micro" id="fan-fw-hdr">EC FAN CONTROLLER</div>
+              <div style="font-size:15px;font-weight:700;margin-top:2px">可拖拽温控风道曲线 · ±3°C 防呼吸迟滞带</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="btn-ghost" onclick="setFanNodes([22,30,44,66,100])">静音</button>
+              <button class="btn-ghost" onclick="setFanNodes([34,46,62,80,100])">均衡</button>
+              <button class="btn-ghost" onclick="setFanNodes([50,68,85,96,100])">激进</button>
+              <button class="btn-ghost" onclick="submitFanCurve(false)">恢复 EC 自动</button>
+              <button class="btn-primary" onclick="submitFanCurve(true)">激活自定义曲线</button>
+            </div>
+          </div>
+
+          <div class="well" style="padding:8px">
+            <canvas id="splineFanCanvas" height="226" style="width:100%;display:block;cursor:ns-resize"></canvas>
+          </div>
+
+          <div class="row-between mono" style="font-size:11.5px;color:var(--ink-low)">
+            <span>直接按住白色锚点上下拖动调速；绿色虚线为当前实时核心温度工况线</span>
+            <span style="color:var(--crimson)">≥90°C 强制 100% 满速保护 ｜ 退出自动归还主板 EC</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 05: KEYBOARD BACKLIGHT MATRIX -->
+      <section id="view-matrix" class="stack hidden">
+        <div class="panel stack">
+          <div class="row-between" style="border-bottom:1px solid var(--hairline);padding-bottom:11px">
+            <div>
+              <div class="micro">CLEVO_GET WMI &amp; THERMAL RGB</div>
+              <div style="font-size:15px;font-weight:700;margin-top:2px">三分区背光矩阵与实时温度联动</div>
+            </div>
+            <div class="prof-group">
+              <button class="prof-btn active" id="kbm-thermal" onclick="switchKbMode('thermal')">随温度渐变</button>
+              <button class="prof-btn" id="kbm-zone" onclick="switchKbMode('zone')">三分区独立</button>
+              <button class="prof-btn" id="kbm-off" onclick="switchKbMode('off')">关闭背光</button>
+            </div>
+          </div>
+
+          <div class="well" style="padding:14px;overflow-x:auto">
+            <div class="kb-deck" style="min-width:640px">
+              <div id="deck-l" class="kb-zone kb-z-l">
+                <div class="k-cap">ESC</div><div class="k-cap">F1</div><div class="k-cap">F2</div><div class="k-cap">F3</div><div class="k-cap">F4</div>
+                <div class="k-cap">`</div><div class="k-cap">1</div><div class="k-cap">2</div><div class="k-cap">3</div><div class="k-cap">4</div>
+                <div class="k-cap">TAB</div><div class="k-cap">Q</div><div class="k-cap">W</div><div class="k-cap">E</div><div class="k-cap">R</div>
+                <div class="k-cap">CAPS</div><div class="k-cap">A</div><div class="k-cap">S</div><div class="k-cap">D</div><div class="k-cap">F</div>
+                <div class="k-cap span-2">SHIFT</div><div class="k-cap">Z</div><div class="k-cap">X</div><div class="k-cap">C</div>
+              </div>
+              <div id="deck-m" class="kb-zone kb-z-m">
+                <div class="k-cap">F5</div><div class="k-cap">F6</div><div class="k-cap">F7</div><div class="k-cap">F8</div><div class="k-cap">F9</div><div class="k-cap">F10</div>
+                <div class="k-cap">5</div><div class="k-cap">6</div><div class="k-cap">7</div><div class="k-cap">8</div><div class="k-cap">9</div><div class="k-cap">0</div>
+                <div class="k-cap">T</div><div class="k-cap">Y</div><div class="k-cap">U</div><div class="k-cap">I</div><div class="k-cap">O</div><div class="k-cap">P</div>
+                <div class="k-cap">G</div><div class="k-cap">H</div><div class="k-cap">J</div><div class="k-cap">K</div><div class="k-cap">L</div><div class="k-cap">ENTER</div>
+                <div class="k-cap">V</div><div class="k-cap span-3"></div><div class="k-cap">ALT</div><div class="k-cap">FN</div>
+              </div>
+              <div id="deck-r" class="kb-zone kb-z-r">
+                <div class="k-cap">NUM</div><div class="k-cap">/</div><div class="k-cap">*</div>
+                <div class="k-cap">7</div><div class="k-cap">8</div><div class="k-cap">9</div>
+                <div class="k-cap">4</div><div class="k-cap">5</div><div class="k-cap">6</div>
+                <div class="k-cap">1</div><div class="k-cap">2</div><div class="k-cap">3</div>
+                <div class="k-cap span-2">0</div><div class="k-cap">.</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="kb-thermal-bar" class="well" style="padding:12px">
+            <div class="row-between" style="font-size:12px;margin-bottom:7px">
+              <span style="color:var(--ink-mid)">温度联动光谱 (&lt;55°C 冰晶青 → 68°C 翠绿 → 79°C 琥珀橙 → ≥86°C 警示红)</span>
+              <span id="kb-live-temp" class="mono" style="color:var(--cryo);font-weight:700">实时温度驱动中</span>
+            </div>
+            <div style="height:7px;border-radius:99px;background:linear-gradient(90deg,#7ce7ff 0%,#32d74b 42%,#ffb020 75%,#ff453a 100%)"></div>
+          </div>
+
+          <div id="kb-zone-pickers" class="grid-3 hidden">
+            <label class="well row-between" style="padding:10px 12px;cursor:pointer">
+              <span>左区 (WASD)</span>
+              <input type="color" id="sw-l" value="#7ce7ff" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+            </label>
+            <label class="well row-between" style="padding:10px 12px;cursor:pointer">
+              <span>中区 (主键区)</span>
+              <input type="color" id="sw-m" value="#e2e8f0" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+            </label>
+            <label class="well row-between" style="padding:10px 12px;cursor:pointer">
+              <span>右区 (数字区)</span>
+              <input type="color" id="sw-r" value="#32d74b" oninput="previewZones()" style="background:none;border:0;width:30px;height:24px;cursor:pointer" />
+            </label>
+          </div>
+
+          <div class="row-between" style="flex-wrap:wrap;gap:14px">
+            <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:9px">
+                <div id="tog-kb-idle" class="hw-toggle on" onclick="this.classList.toggle('on')"></div>
+                <span style="font-size:12px;color:var(--ink-mid)">键鼠闲置 3 分钟自动熄灯，碰键秒亮</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:9px">
+                <div id="tog-kb-bat" class="hw-toggle on" onclick="this.classList.toggle('on')"></div>
+                <span style="font-size:12px;color:var(--ink-mid)">电池供电自动关灯</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:9px;min-width:165px">
+                <span style="font-size:12px;color:var(--ink-mid)">亮度</span>
+                <input id="in-kb-brt" type="range" min="10" max="100" step="5" value="85" class="fader" />
+              </div>
+            </div>
+            <button class="btn-primary" onclick="submitLighting()">应用背光配置</button>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- ==================== PERSISTENT STATUS FOOTER ==================== -->
+    <footer class="statusbar mono">
+      <div class="status-left">
+        <span id="ftr-elev" style="color:var(--mint);cursor:pointer" onclick="if(!lastElevated) postCmd({cmd:'requestElevation'})"><i class="dot" style="background:var(--mint)"></i>ENGINE ACTIVE</span>
+        <span id="ftr-guard">BOOT.LOCK: READY</span>
+        <span id="ftr-toast" style="color:var(--cryo)">实时硬件遥测运行中</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:14px">
+        <span id="ftr-ram">MEM: -- MB</span>
+        <button onclick="postCmd({cmd:'windowControl',action:'quit'})" style="background:none;border:none;color:var(--ink-low);cursor:pointer;font-family:inherit;font-size:11px">退出并归还EC</button>
+      </div>
+    </footer>
+
+  </div>
+
+  <script>
+    let bufCpu = new Array(30).fill(50);
+    let bufGpu = new Array(30).fill(45);
+    let historySeeded = false;
+    let liveCpuTemp = 55;
+    let liveGpuTemp = 48;
+    let maxTurboGhz = 4.50;
+    let gpuMaxLimitW = 135;
+    let scopeHoverX = -1;
+    let fanPts = [34, 46, 62, 80, 100];
+    const fanT = [45, 60, 72, 82, 90];
+    let dragFanIdx = -1;
+    let sweetCurve = false;
+    let kbMode = 'thermal';
+    let firstConfigSynced = false;
+    let lastElevated = true;
+
+    function postCmd(obj) {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(obj);
+      }
+    }
+
+    // Frameless window drag & double-click maximize
+    document.getElementById('drag-bar').addEventListener('mousedown', e => {
+      if (e.detail === 2) postCmd({ cmd: 'windowControl', action: 'max' });
+      else postCmd({ cmd: 'windowDrag' });
+    });
+
+    function setTab(name) {
+      ['telemetry','cpu','gpu','thermal','matrix'].forEach(t => {
+        document.getElementById('view-' + t).classList.toggle('hidden', t !== name);
+        document.getElementById('tab-' + t).classList.toggle('active', t === name);
+      });
+      if (name === 'telemetry') {
+        drawTickDial('cpuDialCanvas', Math.round(liveCpuTemp), '#7ce7ff');
+        drawTickDial('gpuDialCanvas', Math.round(liveGpuTemp), '#32d74b');
+        drawScope();
+      }
+      if (name === 'gpu') drawVfCurve();
+      if (name === 'thermal') drawSplineFan();
+    }
+
+    function sendPreset(mode) {
+      postCmd({ cmd: 'setPreset', mode });
+    }
+
+    // Receive live C# hardware telemetry
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.addEventListener('message', ev => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'toast') {
+          const el = document.getElementById('ftr-toast');
+          el.textContent = msg.message;
+          el.style.color = msg.ok ? '#7ce7ff' : '#ffb020';
+          return;
+        }
+        if (msg.type === 'telemetry') {
+          renderLiveTelemetry(msg.snapshot, msg.config, msg.pulseRunning, msg.pulseStatus);
+        }
+      });
+    }
+
+    function renderLiveTelemetry(s, cfg, pulseRunning, pulseStatus) {
+      liveCpuTemp = s.cpu.packageTempC || 0;
+      liveGpuTemp = s.gpu.tempC || 0;
+      maxTurboGhz = s.cpu.maxTurboGhz || 4.50;
+
+      if (!historySeeded && liveCpuTemp > 0) {
+        bufCpu.fill(Math.round(liveCpuTemp));
+        bufGpu.fill(Math.round(liveGpuTemp));
+        historySeeded = true;
+      } else {
+        bufCpu.push(Math.round(liveCpuTemp)); bufCpu.shift();
+        bufGpu.push(Math.round(liveGpuTemp)); bufGpu.shift();
+      }
+
+      // Header & Footer
+      lastElevated = !!s.isElevated;
+      const boardTxt = s.fans.boardModel ? s.fans.boardModel + ' · ' : '';
+      document.getElementById('hdr-hw-summary').textContent = `${boardTxt}${s.cpu.name} · ${s.gpu.name}`;
+      document.getElementById('ftr-ram').textContent = `APP RAM: ${s.processWorkingSetMb.toFixed(1)} MB`;
+      document.getElementById('ftr-elev').innerHTML = s.isElevated
+        ? '<i class="dot" style="background:var(--mint)"></i>ADMIN EC READY'
+        : '<i class="dot" style="background:var(--amber)"></i>受限权限 (点击此处授权读取风扇/灯效)';
+      document.getElementById('ftr-guard').textContent = s.health.crashGuardTrippedLastBoot
+        ? 'BOOT.LOCK: 上次启动异常已自动熔断恢复!'
+        : 'BOOT.LOCK: ARMED & SAFE';
+
+      if (pulseRunning && pulseStatus) {
+        document.getElementById('ftr-toast').textContent = pulseStatus;
+        document.getElementById('btn-pulse').textContent = '停止脉冲快测';
+      } else {
+        document.getElementById('btn-pulse').textContent = '2分钟高低载脉冲快测';
+      }
+
+      // Active preset highlight
+      const modeNames = ['eco', 'frost', 'apex'];
+      const activeMode = modeNames[cfg.activeMode] || 'frost';
+      modeNames.forEach(m => document.getElementById('m-' + m).classList.toggle('active', m === activeMode));
+
+      // Max cool button
+      const jetBtn = document.getElementById('btn-jet');
+      jetBtn.classList.toggle('on', s.fans.maxCoolActive);
+      document.getElementById('jet-rotor').classList.toggle('spin', s.fans.maxCoolActive);
+      document.getElementById('jet-lbl').textContent = s.fans.maxCoolActive ? '强冷 100%' : '强冷 OFF';
+
+      // CPU Card
+      document.getElementById('tag-cpu-arch').textContent = `${s.cpu.architectureTag} · ${s.cpu.physicalCores}C/${s.cpu.logicalProcessors}T`;
+      const uvSign = s.cpu.activeVoltageOffsetMv > 0 ? '+' : '';
+      document.getElementById('hero-uv-tag').textContent = `${uvSign}${s.cpu.activeVoltageOffsetMv} mV`;
+      document.getElementById('hero-cpu-ghz').textContent = s.cpu.maxCoreFreqGhz.toFixed(2);
+      document.getElementById('hero-cpu-w').textContent = `${s.cpu.packagePowerWatts.toFixed(1)} W`;
+      document.getElementById('hero-cpu-v').textContent = `${s.cpu.coreVidVolts.toFixed(3)} V`;
+      document.getElementById('hero-cpu-u').textContent = `${s.cpu.totalLoadPercent.toFixed(0)} %`;
+      document.getElementById('hero-window-lbl').textContent = `WINDOW: ${s.cpu.lockedMinFreqGhz.toFixed(2)} – ${s.cpu.lockedMaxFreqGhz.toFixed(2)} GHz`;
+
+      // GPU Card
+      const shortGpu = s.gpu.name.replace('NVIDIA GeForce ', '').replace('AMD Radeon ', '');
+      document.getElementById('hero-gpu-short').textContent = shortGpu;
+      document.getElementById('hero-gpu-pstate').textContent = s.gpu.pState;
+      document.getElementById('hero-gpu-mhz').textContent = s.gpu.coreClockMhz;
+      document.getElementById('hero-gpu-w').textContent = `${s.gpu.powerWatts.toFixed(1)} W`;
+      document.getElementById('hero-gpu-maxw').textContent = s.gpu.maxVbiosPowerLimitWatts > 0 ? `${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)} W` : '--';
+      document.getElementById('hero-gpu-vram').textContent = `${s.gpu.vramUsedGb.toFixed(1)} / ${s.gpu.vramTotalGb.toFixed(0)}G`;
+
+      // VU Bars (Accurate Unlimited handling!)
+      document.getElementById('tag-vbios').textContent = `VBIOS ${s.gpu.vbiosVersion} · MAX ${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)}W`;
+      if (s.cpu.activePl1Watts >= 500 || s.cpu.activePl1Watts <= 0) {
+        document.getElementById('vu-cpu-txt').innerHTML = `${s.cpu.packagePowerWatts.toFixed(1)} W <small style="color:var(--cryo)">(PL1: UNLIMITED)</small>`;
+        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, 130, '#7ce7ff');
+      } else {
+        document.getElementById('vu-cpu-txt').textContent = `${s.cpu.packagePowerWatts.toFixed(1)} / ${s.cpu.activePl1Watts.toFixed(0)} W`;
+        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, s.cpu.activePl1Watts, '#7ce7ff');
+      }
+
+      const gpuCap = s.gpu.enforcedPowerLimitWatts > 0 ? s.gpu.enforcedPowerLimitWatts : (s.gpu.maxVbiosPowerLimitWatts || 135);
+      document.getElementById('vu-gpu-txt').textContent = `${s.gpu.powerWatts.toFixed(1)} / ${gpuCap.toFixed(0)} W`;
+      renderVuBar('vu-gpu', s.gpu.powerWatts, gpuCap, '#32d74b');
+
+      const diagEl = document.getElementById('diag-pstate');
+      diagEl.textContent = s.health.gpuIdleDiagnosticText;
+      diagEl.style.color = s.health.gpuIdleP0Warning ? '#ffb020' : '#32d74b';
+
+      // Memory & Fans
+      document.getElementById('mem-spec-hdr').textContent = `DDR4-${s.memory.speedMhz} · ${s.memory.channelMode.toUpperCase()}`;
+      document.getElementById('mem-used').textContent = s.memory.usedGb.toFixed(2);
+      document.getElementById('mem-total').textContent = s.memory.totalGb.toFixed(1);
+      document.getElementById('mem-meta').textContent = `${s.memory.loadPercent.toFixed(1)}% · ${s.memory.voltageVolts.toFixed(2)}V · ${s.memory.estimatedCasLatency}`;
+
+      if (s.memory.slots && s.memory.slots.length > 0) {
+        document.getElementById('mem-slots').innerHTML = s.memory.slots.slice(0, 2).map((sl, idx) =>
+          `<div style="padding:4px 7px;border-radius:4px;background:rgba(255,255,255,0.03);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">CH-${idx===0?'A':'B'}: ${sl.sizeGb}G (${sl.partNumber})</div>`
+        ).join('');
+      }
+
+      const cRpm = s.fans.cpuFanRpm || 0;
+      const gRpm = s.fans.gpuFanRpm || 0;
+      const cDuty = s.fans.cpuFanDutyPercent || 0;
+      const gDuty = s.fans.gpuFanDutyPercent || 0;
+
+      document.getElementById('tele-fan1').textContent = cRpm > 0 ? `${cRpm} RPM` : (s.isElevated ? '0 RPM (停转)' : '点击授权读取');
+      document.getElementById('tele-fan1-pct').textContent = cDuty > 0 ? `${cDuty}%` : '--';
+      document.getElementById('tele-fan2').textContent = gRpm > 0 ? `${gRpm} RPM` : (s.isElevated ? '0 RPM (停转)' : '点击授权读取');
+      document.getElementById('tele-fan2-pct').textContent = gDuty > 0 ? `${gDuty}%` : '--';
+
+      // Thermal Page (Tab 04) Live Dual-Turbine Cards
+      const fwSummary = `${s.fans.boardModel || 'PC'} · BIOS ${s.fans.biosVersion || '--'} · EC ${s.fans.ecVersion || '--'}`;
+      document.getElementById('fan-fw-hdr').textContent = fwSummary;
+      document.getElementById('th-ec-fw').textContent = fwSummary;
+      document.getElementById('th-provider-tag').textContent = s.fans.providerName || 'EC';
+      document.getElementById('th-ec-mode').textContent = s.isElevated
+        ? (s.fans.controlModeText || '主板 EC 自动温控')
+        : '权限受限 · 点击底部栏授权管理员';
+      document.getElementById('th-ec-mode').style.color = s.fans.emergencyOverrideActive
+        ? '#ff453a'
+        : (s.fans.maxCoolActive ? '#7ce7ff' : '#f2f4f8');
+
+      const peakHot = Math.max(liveCpuTemp, liveGpuTemp);
+      document.getElementById('th-hotspot-txt').textContent = `${peakHot.toFixed(0)} °C`;
+      document.getElementById('th-hotspot-txt').style.color = peakHot >= 85 ? '#ff453a' : (peakHot >= 75 ? '#ffb020' : '#32d74b');
+
+      document.getElementById('th-fan1-temp').textContent = `CPU ${liveCpuTemp.toFixed(0)}°C`;
+      document.getElementById('th-fan2-temp').textContent = `GPU ${liveGpuTemp.toFixed(0)}°C`;
+      document.getElementById('th-fan1-rpm').textContent = cRpm > 0 ? `${cRpm}` : (s.isElevated ? '0' : '未授权');
+      document.getElementById('th-fan2-rpm').textContent = gRpm > 0 ? `${gRpm}` : (s.isElevated ? '0' : '未授权');
+      document.getElementById('th-fan1-duty').textContent = cDuty > 0 ? `${cDuty}%` : (cRpm > 0 ? '--%' : '0%');
+      document.getElementById('th-fan2-duty').textContent = gDuty > 0 ? `${gDuty}%` : (gRpm > 0 ? '--%' : '0%');
+      document.getElementById('th-rotor-cpu').classList.toggle('spin', cRpm > 0);
+      document.getElementById('th-rotor-gpu').classList.toggle('spin', gRpm > 0);
+      renderVuBar('vu-fan1', cRpm > 0 ? cRpm : cDuty * 46, 4800, '#7ce7ff');
+      renderVuBar('vu-fan2', gRpm > 0 ? gRpm : gDuty * 46, 4800, '#32d74b');
+
+      const thFlag = document.getElementById('throttle-flag');
+      if (s.cpu.thermalThrottling) { thFlag.textContent = '警告: 触发温度墙降频!'; thFlag.style.color = '#ff453a'; }
+      else if (s.cpu.powerLimitThrottling) { thFlag.textContent = '提示: 触发功耗墙限制'; thFlag.style.color = '#ffb020'; }
+      else { thFlag.textContent = '过热/限功降频: 无'; thFlag.style.color = '#32d74b'; }
+
+      // GPU Page Static Details
+      document.getElementById('gpu-full-name').textContent = s.gpu.name;
+      document.getElementById('gpu-vbios-lbl').textContent = `VBIOS ${s.gpu.vbiosVersion}`;
+      document.getElementById('gpu-def-w').textContent = `${s.gpu.defaultPowerLimitWatts.toFixed(0)} W`;
+      document.getElementById('gpu-max-w').textContent = `${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)} W`;
+      document.getElementById('gpu-bus-txt').textContent = s.gpu.busInterface;
+      if (s.gpu.maxVbiosPowerLimitWatts > 40) {
+        gpuMaxLimitW = Math.round(s.gpu.maxVbiosPowerLimitWatts);
+        document.getElementById('in-g-pwr').max = gpuMaxLimitW;
+      }
+
+      // Sync Sliders once on first telemetry arrival
+      if (!firstConfigSynced) {
+        firstConfigSynced = true;
+        document.getElementById('in-cpu-min').max = maxTurboGhz;
+        document.getElementById('in-cpu-max').max = maxTurboGhz;
+        document.getElementById('in-cpu-min').value = s.cpu.lockedMinFreqGhz;
+        document.getElementById('in-cpu-max').value = s.cpu.lockedMaxFreqGhz;
+        document.getElementById('in-cpu-uv').value = s.cpu.activeVoltageOffsetMv;
+        document.getElementById('tog-autoboot').classList.toggle('on', !!cfg.autoApplyOnBoot);
+        if (cfg.gpuTargetPowerWatts > 40) document.getElementById('in-g-pwr').value = cfg.gpuTargetPowerWatts;
+        else document.getElementById('in-g-pwr').value = gpuMaxLimitW;
+        document.getElementById('in-g-tmp').value = cfg.gpuTargetTempC || 78;
+        if (cfg.fanCurveDuties && cfg.fanCurveDuties.length === 5) fanPts = cfg.fanCurveDuties.slice();
+        kbMode = cfg.lightingMode || 'thermal';
+        document.getElementById('sw-l').value = cfg.zoneLeftHex || '#7ce7ff';
+        document.getElementById('sw-m').value = cfg.zoneMidHex || '#e2e8f0';
+        document.getElementById('sw-r').value = cfg.zoneRightHex || '#32d74b';
+        document.getElementById('in-kb-brt').value = cfg.brightnessPercent || 85;
+        syncCpuUi();
+        syncGpuUi();
+        updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+      }
+
+      if (kbMode === 'thermal') {
+        updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+      }
+
+      renderCoreBars(s.cpu.coreFrequenciesGhz);
+      if (!document.getElementById('view-telemetry').classList.contains('hidden')) {
+        drawTickDial('cpuDialCanvas', Math.round(liveCpuTemp), '#7ce7ff');
+        drawTickDial('gpuDialCanvas', Math.round(liveGpuTemp), '#32d74b');
+        if (scopeHoverX < 0) drawScope();
+      }
+      if (!document.getElementById('view-thermal').classList.contains('hidden') && dragFanIdx < 0) {
+        drawSplineFan();
+      }
+    }
+
+    function renderCoreBars(clocks) {
+      if (!clocks || !clocks.length) return;
+      const box = document.getElementById('core-bars');
+      box.innerHTML = clocks.map((ghz, i) => {
+        const pct = Math.max(6, Math.min(100, Math.round(((ghz - 0.8) / Math.max(1, maxTurboGhz - 0.8)) * 100)));
+        return `
+          <div class="well" style="padding:7px 8px">
+            <div class="row-between mono" style="font-size:11px;margin-bottom:5px">
+              <span style="color:var(--ink-low)">C${i}</span>
+              <span>${ghz.toFixed(2)}</span>
+            </div>
+            <div style="height:5px;background:rgba(255,255,255,0.05);border-radius:2px;overflow:hidden">
+              <div style="height:100%;width:${pct}%;background:var(--cryo)"></div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderVuBar(id, current, max, color) {
+      const el = document.getElementById(id);
+      const total = 24;
+      const lit = Math.round(Math.min(1, Math.max(0, current / Math.max(1, max))) * total);
+      let h = '';
+      for (let i = 0; i < total; i++) {
+        let c = 'rgba(255,255,255,0.055)';
+        if (i < lit) c = i > 19 ? '#ffb020' : color;
+        h += `<div class="vu-seg" style="background:${c}"></div>`;
+      }
+      el.innerHTML = h;
+    }
+
+    function drawTickDial(id, temp, color) {
+      const c = document.getElementById(id);
+      if (!c) return;
+      const dpr = window.devicePixelRatio || 1;
+      const sz = 112;
+      c.width = sz * dpr; c.height = sz * dpr;
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, sz, sz);
+
+      const cx = sz / 2, cy = sz / 2 + 4;
+      const rOut = 47, rIn = 39;
+      const total = 45;
+      const norm = Math.max(0, Math.min(1, (temp - 25) / 72));
+      const lit = Math.round(norm * total);
+
+      for (let i = 0; i <= total; i++) {
+        const rad = ((135 + (i / total) * 270) * Math.PI) / 180;
+        const maj = i % 9 === 0;
+        const r1 = maj ? rIn - 2 : rIn;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(rad) * r1, cy + Math.sin(rad) * r1);
+        ctx.lineTo(cx + Math.cos(rad) * rOut, cy + Math.sin(rad) * rOut);
+        ctx.strokeStyle = i <= lit ? (temp >= 86 ? '#ff453a' : color) : 'rgba(255,255,255,0.09)';
+        ctx.lineWidth = maj ? 2.1 : 1.4;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#f2f4f8';
+      ctx.font = '700 22px "Cascadia Mono", Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(temp > 0 ? temp + '°' : '--', cx + 2, cy + 7);
+      ctx.fillStyle = '#6d7687';
+      ctx.font = '700 10px "Segoe UI", sans-serif';
+      ctx.fillText('TEMP', cx, cy + 23);
+    }
+
+    function drawScope() {
+      const c = document.getElementById('scopeCanvas');
+      if (!c || c.offsetParent === null) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = c.parentElement.clientWidth - 12;
+      const h = 136;
+      c.width = w * dpr; c.height = h * dpr;
+      c.style.height = h + 'px';
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const pL = 36, pR = 10, pT = 10, pB = 18;
+      const pw = w - pL - pR, ph = h - pT - pB;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+      ctx.fillStyle = '#5c6475';
+      ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+      [40, 60, 80, 100].forEach(v => {
+        const y = pT + ph - ((v - 30) / 72) * ph;
+        ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
+        ctx.fillText(v + '°', 4, y + 4);
+      });
+
+      function trace(arr, hex, fillRgba) {
+        const pts = arr.map((v, i) => ({
+          x: pL + (i / (arr.length - 1)) * pw,
+          y: pT + ph - ((Math.max(30, Math.min(102, v)) - 30) / 72) * ph
+        }));
+        const g = ctx.createLinearGradient(0, pT, 0, pT + ph);
+        g.addColorStop(0, fillRgba); g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pT + ph);
+        pts.forEach(p => ctx.lineTo(p.x, p.y));
+        ctx.lineTo(pts[pts.length - 1].x, pT + ph);
+        ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+
+        ctx.beginPath();
+        pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+        ctx.strokeStyle = hex; ctx.lineWidth = 1.8; ctx.stroke();
+        return pts;
+      }
+
+      const gPts = trace(bufGpu, '#32d74b', 'rgba(50,215,75,0.10)');
+      const cPts = trace(bufCpu, '#7ce7ff', 'rgba(124,231,255,0.15)');
+
+      if (scopeHoverX >= pL && scopeHoverX <= w - pR) {
+        const idx = Math.round(((scopeHoverX - pL) / pw) * (bufCpu.length - 1));
+        const cx = cPts[idx].x;
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(cx, pT); ctx.lineTo(cx, pT + ph); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#7ce7ff'; ctx.beginPath(); ctx.arc(cx, cPts[idx].y, 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#32d74b'; ctx.beginPath(); ctx.arc(cx, gPts[idx].y, 3.5, 0, Math.PI * 2); ctx.fill();
+        document.getElementById('scope-readout').textContent = `T-${bufCpu.length - 1 - idx}s · CPU ${bufCpu[idx]}°C / GPU ${bufGpu[idx]}°C`;
+      }
+    }
+
+    document.getElementById('scopeCanvas').addEventListener('mousemove', e => {
+      scopeHoverX = e.clientX - e.target.getBoundingClientRect().left;
+      drawScope();
+    });
+    document.getElementById('scopeCanvas').addEventListener('mouseleave', () => {
+      scopeHoverX = -1;
+      document.getElementById('scope-readout').textContent = '悬停波形可精确读数';
+      drawScope();
+    });
+
+    // CPU Page UI Sync & Submit
+    function syncCpuUi() {
+      let minF = parseFloat(document.getElementById('in-cpu-min').value);
+      let maxF = parseFloat(document.getElementById('in-cpu-max').value);
+      if (minF > maxF) { minF = maxF; document.getElementById('in-cpu-min').value = minF; }
+
+      document.getElementById('cpu-min-val').textContent = `${minF.toFixed(2)} GHz`;
+      document.getElementById('cpu-max-val').textContent = `${maxF.toFixed(2)} GHz`;
+      document.getElementById('band-summary').textContent = `${minF.toFixed(2)} GHz ━━━ ${maxF.toFixed(2)} GHz`;
+
+      const span = Math.max(1, maxTurboGhz - 0.8);
+      const lPct = ((minF - 0.8) / span) * 100;
+      const wPct = Math.max(2, ((maxF - minF) / span) * 100);
+      const bf = document.getElementById('band-fill');
+      bf.style.left = lPct + '%'; bf.style.width = wPct + '%';
+
+      const uv = parseInt(document.getElementById('in-cpu-uv').value, 10);
+      const s = uv > 0 ? '+' : '';
+      document.getElementById('uv-readout').textContent = `${s}${uv} mV (${(uv / 1000).toFixed(3)} V)`;
+      const ub = document.getElementById('uv-bar');
+      if (uv <= 0) {
+        const w = (Math.abs(uv) / 200) * 100;
+        ub.style.left = (75 - w) + '%'; ub.style.width = w + '%'; ub.style.background = '#7ce7ff';
+      } else {
+        const w = (uv / 200) * 100;
+        ub.style.left = '75%'; ub.style.width = w + '%'; ub.style.background = '#ffb020';
+      }
+
+      const p1 = parseInt(document.getElementById('in-cpu-pl1').value, 10);
+      const p2 = parseInt(document.getElementById('in-cpu-pl2').value, 10);
+      document.getElementById('cpu-pl1-lbl').textContent = p1 >= 155 ? '无限制 (UNLIMITED)' : `${p1} W`;
+      document.getElementById('cpu-pl2-lbl').textContent = p2 >= 155 ? '无限制 (UNLIMITED)' : `${p2} W`;
+    }
+
+    function submitCpuTuning() {
+      const p1 = parseInt(document.getElementById('in-cpu-pl1').value, 10);
+      const p2 = parseInt(document.getElementById('in-cpu-pl2').value, 10);
+      postCmd({
+        cmd: 'applyCpu',
+        minGhz: parseFloat(document.getElementById('in-cpu-min').value),
+        maxGhz: parseFloat(document.getElementById('in-cpu-max').value),
+        uvMv: parseInt(document.getElementById('in-cpu-uv').value, 10),
+        pl1W: p1 >= 155 ? 0 : p1,
+        pl2W: p2 >= 155 ? 0 : p2
+      });
+    }
+
+    function toggleAutoBoot() {
+      const el = document.getElementById('tog-autoboot');
+      const next = !el.classList.contains('on');
+      el.classList.toggle('on', next);
+      postCmd({ cmd: 'setAutoBoot', enabled: next });
+    }
+
+    // GPU Page UI Sync & V/F Curve
+    function syncGpuUi() {
+      const c = parseInt(document.getElementById('in-g-core').value, 10);
+      const m = parseInt(document.getElementById('in-g-mem').value, 10);
+      const p = parseInt(document.getElementById('in-g-pwr').value, 10);
+      const t = parseInt(document.getElementById('in-g-tmp').value, 10);
+      document.getElementById('g-core-lbl').textContent = (c >= 0 ? '+' : '') + c + ' MHz';
+      document.getElementById('g-mem-lbl').textContent = `+${m} MHz`;
+      document.getElementById('g-pwr-lbl').textContent = `${p} W`;
+      document.getElementById('g-tmp-lbl').textContent = `${t} °C`;
+      sweetCurve = false;
+      drawVfCurve();
+    }
+
+    function loadGpuSweetSpot() {
+      document.getElementById('in-g-core').value = 120;
+      document.getElementById('in-g-mem').value = 350;
+      document.getElementById('in-g-pwr').value = Math.min(115, gpuMaxLimitW);
+      syncGpuUi();
+      sweetCurve = true;
+      drawVfCurve();
+    }
+
+    function submitGpuTuning() {
+      const p = parseInt(document.getElementById('in-g-pwr').value, 10);
+      postCmd({
+        cmd: 'applyGpu',
+        coreOffset: parseInt(document.getElementById('in-g-core').value, 10),
+        memOffset: parseInt(document.getElementById('in-g-mem').value, 10),
+        powerW: p >= gpuMaxLimitW ? 0 : p,
+        tempC: parseInt(document.getElementById('in-g-tmp').value, 10)
+      });
+    }
+
+    function drawVfCurve() {
+      const c = document.getElementById('vfCanvas');
+      if (!c || c.offsetParent === null) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = c.parentElement.clientWidth - 16;
+      const h = 250;
+      c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px';
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
+
+      const pL = 48, pR = 16, pT = 16, pB = 26;
+      const pw = w - pL - pR, ph = h - pT - pB;
+      const vPts = [700, 750, 800, 850, 900, 950, 1000, 1050, 1093];
+      const stock = [1380, 1490, 1605, 1708, 1784, 1835, 1873, 1898, 1911];
+      const off = parseInt(document.getElementById('in-g-core').value, 10) || 0;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillStyle = '#5c6475';
+      ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+      [1400, 1600, 1800, 2000].forEach(f => {
+        const y = pT + ph - ((f - 1300) / 800) * ph;
+        ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
+        ctx.fillText(f + '', 6, y + 4);
+      });
+      vPts.forEach((mv, i) => {
+        if (i % 2 === 0) ctx.fillText(mv + 'mV', pL + ((mv - 700) / 393) * pw - 16, h - 7);
+      });
+
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = '#5c6475'; ctx.lineWidth = 1.5; ctx.beginPath();
+      vPts.forEach((mv, i) => {
+        const x = pL + ((mv - 700) / 393) * pw;
+        const y = pT + ph - ((stock[i] - 1300) / 800) * ph;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+      ctx.stroke(); ctx.setLineDash([]);
+
+      ctx.strokeStyle = '#7ce7ff'; ctx.lineWidth = 2; ctx.beginPath();
+      const act = vPts.map((mv, i) => {
+        let f = stock[i] + off;
+        if (sweetCurve && mv >= 900) f = 1860;
+        return { x: pL + ((mv - 700) / 393) * pw, y: pT + ph - ((f - 1300) / 800) * ph, mv };
+      });
+      act.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.stroke();
+      act.forEach(p => {
+        ctx.fillStyle = (sweetCurve && p.mv === 900) ? '#32d74b' : '#7ce7ff';
+        ctx.beginPath(); ctx.arc(p.x, p.y, (sweetCurve && p.mv === 900) ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+
+    // Fan Curve Draggable Studio
+    function setFanNodes(arr) { fanPts = arr.slice(); drawSplineFan(); }
+    function submitFanCurve(enabled) {
+      postCmd({ cmd: 'applyFanCurve', enabled, duties: fanPts });
+    }
+
+    function drawSplineFan() {
+      const c = document.getElementById('splineFanCanvas');
+      if (!c || c.offsetParent === null) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = c.parentElement.clientWidth - 16;
+      const h = 226;
+      c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px';
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
+
+      const pL = 46, pR = 20, pT = 18, pB = 28;
+      const pw = w - pL - pR, ph = h - pT - pB;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillStyle = '#5c6475';
+      ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+      [0, 25, 50, 75, 100].forEach(pct => {
+        const y = pT + ph - (pct / 100) * ph;
+        ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
+        ctx.fillText(pct + '%', 6, y + 4);
+      });
+
+      const x90 = pL + ((90 - 40) / 60) * pw;
+      ctx.fillStyle = 'rgba(255, 69, 58, 0.08)';
+      ctx.fillRect(x90, pT, w - pR - x90, ph);
+      ctx.strokeStyle = 'rgba(255, 69, 58, 0.55)';
+      ctx.beginPath(); ctx.moveTo(x90, pT); ctx.lineTo(x90, pT + ph); ctx.stroke();
+      ctx.fillStyle = '#ff453a';
+      ctx.fillText('90°C MAX', Math.min(x90 + 6, w - 72), pT + 14);
+
+      const pts = fanT.map((t, i) => ({
+        x: pL + ((t - 40) / 60) * pw,
+        y: pT + ph - (fanPts[i] / 100) * ph,
+        t, pct: fanPts[i]
+      }));
+
+      const hystPx = (3 / 60) * pw;
+      ctx.fillStyle = 'rgba(124, 231, 255, 0.09)';
+      ctx.beginPath();
+      pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(Math.max(pL, pts[i].x - hystPx), pts[i].y);
+      ctx.closePath(); ctx.fill();
+
+      ctx.strokeStyle = '#7ce7ff'; ctx.lineWidth = 2; ctx.beginPath();
+      pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.lineTo(w - pR, pts[pts.length - 1].y);
+      ctx.stroke();
+
+      const hot = Math.max(40, Math.min(100, Math.max(liveCpuTemp, liveGpuTemp)));
+      const opX = pL + ((hot - 40) / 60) * pw;
+      ctx.strokeStyle = 'rgba(50, 215, 75, 0.55)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(opX, pT); ctx.lineTo(opX, pT + ph); ctx.stroke();
+      ctx.setLineDash([]);
+
+      pts.forEach((p, i) => {
+        ctx.fillStyle = '#5c6475';
+        ctx.fillText(p.t + '°C', p.x - 14, h - 8);
+        ctx.beginPath(); ctx.arc(p.x, p.y, i === 4 ? 4.5 : 6, 0, Math.PI * 2);
+        ctx.fillStyle = i === 4 ? '#ff453a' : '#f2f4f8'; ctx.fill();
+        ctx.fillStyle = '#cfd6e4'; ctx.fillText(p.pct + '%', p.x - 12, p.y - 11);
+      });
+
+      c._pts = pts; c._bounds = { pT, ph };
+    }
+
+    (function initFanDrag() {
+      const c = document.getElementById('splineFanCanvas');
+      const getP = e => {
+        const r = c.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+      };
+      c.addEventListener('mousedown', e => {
+        if (!c._pts) return;
+        const p = getP(e);
+        c._pts.forEach((pt, i) => { if (i < 4 && Math.hypot(pt.x - p.x, pt.y - p.y) < 18) dragFanIdx = i; });
+      });
+      window.addEventListener('mousemove', e => {
+        if (dragFanIdx < 0 || !c._bounds) return;
+        const p = getP(e);
+        const v = Math.round(((c._bounds.pT + c._bounds.ph - p.y) / c._bounds.ph) * 100);
+        fanPts[dragFanIdx] = Math.max(15, Math.min(100, v));
+        drawSplineFan();
+      });
+      window.addEventListener('mouseup', () => { dragFanIdx = -1; });
+    })();
+
+    // Keyboard Deck Visuals & Submit
+    function paintDeckZone(id, hex) {
+      const box = document.getElementById(id);
+      box.style.background = hex === '#000000' ? 'transparent' : `radial-gradient(circle, ${hex}22 0%, transparent 82%)`;
+      box.querySelectorAll('.k-cap').forEach(k => {
+        k.style.borderColor = hex === '#000000' ? 'rgba(255,255,255,0.06)' : hex + '90';
+        k.style.boxShadow = hex === '#000000' ? 'none' : `0 1px 8px ${hex}28`;
+      });
+    }
+
+    function switchKbMode(m) {
+      kbMode = m;
+      ['thermal','zone','off'].forEach(k => document.getElementById('kbm-' + k).classList.toggle('active', k === m));
+      document.getElementById('kb-thermal-bar').classList.toggle('hidden', m !== 'thermal');
+      document.getElementById('kb-zone-pickers').classList.toggle('hidden', m !== 'zone');
+      updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
+    }
+
+    function previewZones() {
+      paintDeckZone('deck-l', document.getElementById('sw-l').value);
+      paintDeckZone('deck-m', document.getElementById('sw-m').value);
+      paintDeckZone('deck-r', document.getElementById('sw-r').value);
+    }
+
+    function updateKbDeckVisual(tempC) {
+      if (kbMode === 'off') {
+        paintDeckZone('deck-l', '#000000'); paintDeckZone('deck-m', '#000000'); paintDeckZone('deck-r', '#000000');
+        return;
+      }
+      if (kbMode === 'zone') { previewZones(); return; }
+      let hex = '#7ce7ff', lbl = '冰晶青 (低温)';
+      if (tempC >= 62 && tempC < 75) { hex = '#32d74b'; lbl = '翠绿 (均衡)'; }
+      else if (tempC >= 75 && tempC < 85) { hex = '#ffb020'; lbl = '琥珀橙 (高载)'; }
+      else if (tempC >= 85) { hex = '#ff453a'; lbl = '警示红 (高温!)'; }
+      document.getElementById('kb-live-temp').textContent = `当前联动核心温度: ${tempC.toFixed(0)}°C · ${lbl}`;
+      document.getElementById('kb-live-temp').style.color = hex;
+      paintDeckZone('deck-l', hex); paintDeckZone('deck-m', hex); paintDeckZone('deck-r', hex);
+    }
+
+    function submitLighting() {
+      postCmd({
+        cmd: 'applyLighting',
+        mode: kbMode,
+        left: document.getElementById('sw-l').value,
+        mid: document.getElementById('sw-m').value,
+        right: document.getElementById('sw-r').value,
+        brightness: parseInt(document.getElementById('in-kb-brt').value, 10),
+        idleOff: document.getElementById('tog-kb-idle').classList.contains('on'),
+        batOff: document.getElementById('tog-kb-bat').classList.contains('on')
+      });
+    }
+
+    window.addEventListener('resize', () => { drawScope(); drawVfCurve(); drawSplineFan(); });
+  </script>
+</body>
+</html>

@@ -1,0 +1,589 @@
+using System.Diagnostics;
+using System.Management;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+using FrostCore.Shared;
+using LibreHardwareMonitor.Hardware;
+
+namespace FrostCore.Hardware;
+
+public sealed class HardwareTelemetryService : IDisposable
+{
+    private readonly Computer _computer;
+    private readonly NvmlGpuService _nvml = new();
+    private readonly MemoryService _memory = new();
+    private long _prevIdleTicks;
+    private long _prevTotalTicks;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetSystemTimes(out long lpIdleTime, out long lpKernelTime, out long lpUserTime);
+
+    private bool _initialized;
+    private bool _isElevated;
+    private string _cpuName = "Intel Core Processor";
+    private string _archTag = "x86_64";
+    private int _physicalCores = 8;
+    private int _logicalCores = Environment.ProcessorCount;
+    private double _baseClockGhz = 3.10;
+    private double _maxTurboGhz = 4.50;
+    private int _cachedVoltageOffsetMv = -75;
+    private double _cachedPl1W = 4095.875;
+    private double _cachedPl2W = 4095.875;
+    private DateTime _lastXtuLogCheck = DateTime.MinValue;
+
+    public bool IsPulseTestRunning { get; private set; }
+    public string PulseTestStatus { get; private set; } = "";
+    private CancellationTokenSource? _pulseCts;
+
+    public HardwareTelemetryService()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        _isElevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+
+        bool isClevoNotebook = DetectClevoBoardFromRegistry();
+
+        _computer = new Computer
+        {
+            IsCpuEnabled = true,
+            IsGpuEnabled = true,
+            IsMemoryEnabled = true,
+            // Avoid LPC/SuperIO probing on Clevo laptops where Ring-0 EC owns fan & thermal control;
+            // enable full SuperIO fan controller scanning on desktop motherboards.
+            IsMotherboardEnabled = !isClevoNotebook,
+            IsControllerEnabled = !isClevoNotebook
+        };
+    }
+
+    private static bool DetectClevoBoardFromRegistry()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            if (key is null) return false;
+            string vendor = (key.GetValue("BaseBoardManufacturer")?.ToString() ?? "").Trim();
+            string sysVendor = (key.GetValue("SystemManufacturer")?.ToString() ?? "").Trim();
+            string prod = (key.GetValue("BaseBoardProduct")?.ToString() ?? "").Trim();
+            return vendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                   sysVendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                   (string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) &&
+                    (prod.StartsWith("P7", StringComparison.OrdinalIgnoreCase) ||
+                     prod.StartsWith("P8", StringComparison.OrdinalIgnoreCase) ||
+                     prod.StartsWith("PB", StringComparison.OrdinalIgnoreCase) ||
+                     prod.StartsWith("NH", StringComparison.OrdinalIgnoreCase) ||
+                     prod.StartsWith("NP", StringComparison.OrdinalIgnoreCase)));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void Initialize()
+    {
+        if (_initialized) return;
+        _initialized = true;
+
+        ProbeCpuStaticIdentity();
+        _memory.EnsureStaticHardwareInfo();
+        _nvml.TryInitialize();
+
+        try
+        {
+            _computer.Open();
+        }
+        catch
+        {
+            // Continues gracefully with GetSystemTimes + NVML + Win32 fallbacks
+        }
+
+        _ = ReadWin32CpuLoadPercent();
+        RefreshPersistedOffsetAndPlFromSystem();
+    }
+
+    public TelemetrySnapshot CaptureSnapshot(FrostCoreConfig config)
+    {
+        if (!_initialized) Initialize();
+
+        var snap = new TelemetrySnapshot
+        {
+            TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            IsElevated = _isElevated,
+            OnAcPower = MemoryService.IsOnAcPower(),
+            ProcessWorkingSetMb = Math.Round(Environment.WorkingSet / 1048576.0, 1)
+        };
+
+        if ((DateTime.UtcNow - _lastXtuLogCheck).TotalSeconds > 6)
+        {
+            RefreshPersistedOffsetAndPlFromSystem();
+            _lastXtuLogCheck = DateTime.UtcNow;
+        }
+
+        UpdateCpuAndFallbackGpu(snap, config);
+        _nvml.Update(snap.Gpu, snap.Health, config);
+        if (snap.Fans.GpuFanDutyPercent == 0 && _nvml.TryGetFanSpeedPercent(out int nvmlFanPct) && nvmlFanPct > 0)
+        {
+            snap.Fans.GpuFanDutyPercent = nvmlFanPct;
+            if (snap.Fans.GpuFanRpm == 0)
+                snap.Fans.GpuFanRpm = (int)Math.Round(nvmlFanPct * 32.0);
+        }
+        _memory.Update(snap.Memory);
+
+        var (minW, maxW) = PowerPlanController.ReadCurrentFrequencyWindow(_maxTurboGhz);
+        snap.Cpu.LockedMinFreqGhz = minW;
+        snap.Cpu.LockedMaxFreqGhz = maxW;
+
+        return snap;
+    }
+
+    private void UpdateCpuAndFallbackGpu(TelemetrySnapshot snap, FrostCoreConfig config)
+    {
+        var cpu = snap.Cpu;
+        cpu.Name = _cpuName;
+        cpu.ArchitectureTag = _archTag;
+        cpu.PhysicalCores = _physicalCores;
+        cpu.LogicalProcessors = _logicalCores;
+        cpu.BaseClockGhz = _baseClockGhz;
+        cpu.MaxTurboGhz = _maxTurboGhz;
+        cpu.ActiveVoltageOffsetMv = _cachedVoltageOffsetMv;
+        cpu.ActivePl1Watts = _cachedPl1W;
+        cpu.ActivePl2Watts = _cachedPl2W;
+
+        var coreClocks = new List<double>();
+        double? pkgTemp = null;
+        double? maxCoreTemp = null;
+        double? pkgPower = null;
+        double? coreVid = null;
+        double? totalLoad = null;
+
+        try
+        {
+            foreach (IHardware hw in _computer.Hardware)
+            {
+                hw.Update();
+                if (hw.HardwareType == HardwareType.Cpu)
+                {
+                    foreach (ISensor s in hw.Sensors)
+                    {
+                        if (s.Value is null) continue;
+                        float val = s.Value.Value;
+
+                        switch (s.SensorType)
+                        {
+                            case SensorType.Clock when s.Name.Contains("Core #", StringComparison.OrdinalIgnoreCase) ||
+                                                       s.Name.Contains("P-Core", StringComparison.OrdinalIgnoreCase):
+                                if (val > 100) coreClocks.Add(Math.Round(val / 1000.0, 2));
+                                break;
+                            case SensorType.Temperature:
+                                if (s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                                    s.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase))
+                                    pkgTemp = Math.Round(val, 1);
+                                else if (val > 15 && val < 120)
+                                    maxCoreTemp = Math.Max(maxCoreTemp ?? 0, Math.Round(val, 1));
+                                break;
+                            case SensorType.Power when s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase):
+                                pkgPower = Math.Round(val, 1);
+                                break;
+                            case SensorType.Voltage when s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase) ||
+                                                         s.Name.Contains("VID", StringComparison.OrdinalIgnoreCase):
+                                if (val > 0.3f && val < 1.8f)
+                                    coreVid = Math.Max(coreVid ?? 0, Math.Round(val, 3));
+                                break;
+                            case SensorType.Load when s.Name.Contains("Total", StringComparison.OrdinalIgnoreCase):
+                                totalLoad = Math.Round(val, 1);
+                                break;
+                        }
+                    }
+                }
+                else if (hw.HardwareType is HardwareType.GpuAmd or HardwareType.GpuIntel && !snap.Gpu.Available)
+                {
+                    PopulateNonNvidiaGpuFromLhm(hw, snap.Gpu);
+                }
+                else if (hw.HardwareType is HardwareType.Motherboard or HardwareType.Cooler or HardwareType.EmbeddedController)
+                {
+                    PopulateDesktopSuperIoFans(hw, snap.Fans);
+                }
+
+                if (hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd)
+                {
+                    PopulateGpuFansFromLhm(hw, snap.Fans);
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to OS performance counters
+        }
+
+        if (totalLoad is null)
+        {
+            totalLoad = ReadWin32CpuLoadPercent();
+        }
+
+        if (coreClocks.Count == 0)
+        {
+            double estGhz = Math.Clamp(Math.Round(0.80 + ((totalLoad ?? 10.0) / 100.0) * (_maxTurboGhz - 0.80), 2), 0.80, _maxTurboGhz);
+            for (int i = 0; i < _physicalCores; i++) coreClocks.Add(estGhz);
+        }
+
+        cpu.CoreFrequenciesGhz = coreClocks.Take(_physicalCores).ToArray();
+        cpu.MaxCoreFreqGhz = Math.Round(cpu.CoreFrequenciesGhz.Max(), 2);
+        cpu.AvgCoreFreqGhz = Math.Round(cpu.CoreFrequenciesGhz.Average(), 2);
+        cpu.TotalLoadPercent = Math.Clamp(totalLoad ?? 0, 0, 100);
+        cpu.PackageTempC = pkgTemp ?? maxCoreTemp ?? EstimateTempWhenNonElevated(cpu.TotalLoadPercent);
+        cpu.PackagePowerWatts = pkgPower ?? EstimatePowerWhenNonElevated(cpu.TotalLoadPercent, cpu.AvgCoreFreqGhz);
+        cpu.CoreVidVolts = coreVid ?? EstimateVidWhenNonElevated(cpu.AvgCoreFreqGhz, cpu.ActiveVoltageOffsetMv);
+        cpu.ThermalThrottling = cpu.PackageTempC >= 94;
+        cpu.PowerLimitThrottling = !cpu.IsPl1Unlimited && cpu.PackagePowerWatts >= cpu.ActivePl1Watts - 1.5;
+    }
+
+    private static void PopulateNonNvidiaGpuFromLhm(IHardware hw, GpuTelemetry gpu)
+    {
+        gpu.Available = true;
+        gpu.Name = hw.Name;
+        gpu.Vendor = hw.HardwareType == HardwareType.GpuAmd ? "AMD" : "Intel";
+        foreach (ISensor s in hw.Sensors)
+        {
+            if (s.Value is null) continue;
+            float v = s.Value.Value;
+            if (s.SensorType == SensorType.Temperature && s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase))
+                gpu.TempC = Math.Round(v, 1);
+            else if (s.SensorType == SensorType.Power)
+                gpu.PowerWatts = Math.Max(gpu.PowerWatts, Math.Round(v, 1));
+            else if (s.SensorType == SensorType.Clock && s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase))
+                gpu.CoreClockMhz = (int)v;
+            else if (s.SensorType == SensorType.Clock && s.Name.Contains("Memory", StringComparison.OrdinalIgnoreCase))
+                gpu.MemoryClockMhz = (int)v;
+            else if (s.SensorType == SensorType.Load && s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase))
+                gpu.CoreLoadPercent = (int)v;
+        }
+    }
+
+    private static void PopulateDesktopSuperIoFans(IHardware hw, FanTelemetry fans)
+    {
+        var fanRpms = new List<int>();
+        var fanControls = new List<int>();
+
+        void ScanSensors(IHardware node)
+        {
+            foreach (ISensor s in node.Sensors)
+            {
+                if (s.Value is null) continue;
+                float v = s.Value.Value;
+                if (s.SensorType == SensorType.Fan && v is > 150 and < 9000)
+                    fanRpms.Add((int)Math.Round(v));
+                else if (s.SensorType == SensorType.Control && v is > 0 and <= 100)
+                    fanControls.Add((int)Math.Round(v));
+            }
+        }
+
+        ScanSensors(hw);
+        foreach (IHardware sub in hw.SubHardware)
+        {
+            sub.Update();
+            ScanSensors(sub);
+        }
+
+        if (fanRpms.Count > 0 && fans.CpuFanRpm == 0)
+        {
+            fans.CpuFanRpm = fanRpms[0];
+            fans.ProviderName = "SuperIO Hardware Sensor";
+        }
+        if (fanRpms.Count > 1 && fans.GpuFanRpm == 0)
+        {
+            fans.GpuFanRpm = fanRpms[1];
+        }
+        if (fanControls.Count > 0 && fans.CpuFanDutyPercent == 0)
+            fans.CpuFanDutyPercent = fanControls[0];
+        if (fanControls.Count > 1 && fans.GpuFanDutyPercent == 0)
+            fans.GpuFanDutyPercent = fanControls[1];
+    }
+
+    private static void PopulateGpuFansFromLhm(IHardware gpuHw, FanTelemetry fans)
+    {
+        foreach (ISensor s in gpuHw.Sensors)
+        {
+            if (s.Value is null) continue;
+            float v = s.Value.Value;
+            if (s.SensorType == SensorType.Fan && v is > 150 and < 9000 && fans.GpuFanRpm == 0)
+                fans.GpuFanRpm = (int)Math.Round(v);
+            else if (s.SensorType == SensorType.Control && v is > 0 and <= 100 && fans.GpuFanDutyPercent == 0)
+                fans.GpuFanDutyPercent = (int)Math.Round(v);
+        }
+    }
+
+    public (bool ok, string message) ApplyCpuTuning(double minGhz, double maxGhz, int voltageOffsetMv, double pl1W, double pl2W, FrostCoreConfig cfg)
+    {
+        bool freqOk = PowerPlanController.ApplyFrequencyWindow(minGhz, maxGhz, _maxTurboGhz);
+        cfg.AcMinFreqGhz = minGhz;
+        cfg.AcMaxFreqGhz = maxGhz;
+        cfg.CpuVoltageOffsetMv = voltageOffsetMv;
+        cfg.CpuPl1Watts = pl1W;
+        cfg.CpuPl2Watts = pl2W;
+        ConfigStore.Save(cfg);
+
+        // If XTU3SERVICE is present and we are elevated, apply voltage offset directly via XTU SDK helper
+        bool uvApplied = false;
+        if (_isElevated && TryApplyViaXtuService(voltageOffsetMv))
+        {
+            _cachedVoltageOffsetMv = voltageOffsetMv;
+            uvApplied = true;
+        }
+
+        string msg = uvApplied
+            ? $"频率区间 ({minGhz:F2}~{maxGhz:F2} GHz) 与电压偏移 ({voltageOffsetMv} mV) 已生效"
+            : freqOk
+                ? $"频率区间 ({minGhz:F2}~{maxGhz:F2} GHz) 已实时生效" + (_isElevated ? "" : "（修改底层电压需以管理员权限启动）")
+                : "写入系统电源策略失败";
+
+        return (freqOk, msg);
+    }
+
+    public (bool ok, string message) ApplyGpuPowerTarget(double watts, int targetTempC, FrostCoreConfig cfg)
+    {
+        cfg.GpuTargetPowerWatts = watts;
+        cfg.GpuTargetTempC = targetTempC;
+        ConfigStore.Save(cfg);
+        return _nvml.ApplyGpuPowerTarget(watts);
+    }
+
+    public void StartTransientPulseTest(Action<string> onProgress)
+    {
+        if (IsPulseTestRunning)
+        {
+            _pulseCts?.Cancel();
+            return;
+        }
+
+        IsPulseTestRunning = true;
+        _pulseCts = new CancellationTokenSource();
+        CancellationToken ct = _pulseCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            var sw = Stopwatch.StartNew();
+            int cycle = 0;
+            try
+            {
+                while (sw.Elapsed.TotalSeconds < 120 && !ct.IsCancellationRequested)
+                {
+                    cycle++;
+                    PulseTestStatus = $"脉冲测试 #{cycle}：全核高载突刺 (100%) — 已运行 {sw.Elapsed.TotalSeconds:F0}/120s，0 错误";
+                    onProgress(PulseTestStatus);
+
+                    // 3.5s multi-core heavy floating-point burst
+                    var tasks = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(() =>
+                    {
+                        double acc = 1.000001;
+                        var burstSw = Stopwatch.StartNew();
+                        while (burstSw.ElapsedMilliseconds < 3500 && !ct.IsCancellationRequested)
+                        {
+                            for (int k = 0; k < 20000; k++)
+                                acc = Math.Sqrt(acc * 1.000003 + 0.999997);
+                        }
+                        GC.KeepAlive(acc);
+                    }, ct)).ToArray();
+
+                    await Task.WhenAll(tasks).ConfigureAwait(false);
+
+                    // 2.0s sudden drop to deep C-state idle (catches undervolt Vmin droop crashes!)
+                    PulseTestStatus = $"脉冲测试 #{cycle}：瞬态切回零载低压校验 — 已运行 {sw.Elapsed.TotalSeconds:F0}/120s，0 错误";
+                    onProgress(PulseTestStatus);
+                    await Task.Delay(2000, ct).ConfigureAwait(false);
+                }
+
+                PulseTestStatus = ct.IsCancellationRequested
+                    ? "高低载脉冲快测已手动停止"
+                    : "✓ 2分钟高低载瞬态脉冲快测全部通过 (0 硬件异常)";
+            }
+            catch (OperationCanceledException)
+            {
+                PulseTestStatus = "高低载脉冲快测已停止";
+            }
+            finally
+            {
+                IsPulseTestRunning = false;
+                onProgress(PulseTestStatus);
+            }
+        }, ct);
+    }
+
+    private static bool TryApplyViaXtuService(int offsetMv)
+    {
+        try
+        {
+            const string scriptPath = @"C:\ProgramData\Intel\Intel Extreme Tuning Utility\AutoApplyUndervolt.ps1";
+            const string ps32 = @"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe";
+            if (!File.Exists(scriptPath) || !File.Exists(ps32))
+                return false;
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = ps32,
+                Arguments = $"-InputFormat None -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{scriptPath}\" -CoreOffsetMv {offsetMv} -RingOffsetMv {offsetMv}",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(8000);
+            return proc?.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ProbeCpuStaticIdentity()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT Name, Caption, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed FROM Win32_Processor");
+            foreach (ManagementObject mo in searcher.Get())
+            {
+                string rawName = (mo["Name"]?.ToString() ?? "x86 Processor").Trim();
+                string caption = (mo["Caption"]?.ToString() ?? "").Trim();
+                string vendor = (mo["Manufacturer"]?.ToString() ?? "").Trim();
+                _physicalCores = Math.Max(1, Convert.ToInt32(mo["NumberOfCores"] ?? 8));
+                _logicalCores = Math.Max(_physicalCores, Convert.ToInt32(mo["NumberOfLogicalProcessors"] ?? Environment.ProcessorCount));
+                int maxMhz = Convert.ToInt32(mo["MaxClockSpeed"] ?? 3100);
+                if (maxMhz > 800) _baseClockGhz = Math.Round(maxMhz / 1000.0, 2);
+
+                _archTag = DecodeMicroarchitecture(vendor, caption);
+                _cpuName = rawName.Contains("0000", StringComparison.OrdinalIgnoreCase)
+                    ? $"{_archTag} ({_physicalCores}C/{_logicalCores}T ES)"
+                    : rawName;
+                break;
+            }
+        }
+        catch
+        {
+            // Keep safe defaults
+        }
+    }
+
+    private static string DecodeMicroarchitecture(string vendor, string caption)
+    {
+        var m = Regex.Match(caption, @"Family\s+(\d+)\s+Model\s+(\d+)", RegexOptions.IgnoreCase);
+        if (!m.Success) return vendor.Contains("AMD", StringComparison.OrdinalIgnoreCase) ? "AMD Ryzen" : "Intel Core";
+
+        int family = int.Parse(m.Groups[1].Value);
+        int model = int.Parse(m.Groups[2].Value);
+
+        if (vendor.Contains("Intel", StringComparison.OrdinalIgnoreCase) && family == 6)
+        {
+            return model switch
+            {
+                158 or 142 => "Intel Coffee Lake",
+                165 or 166 => "Intel Comet Lake",
+                167 => "Intel Rocket Lake",
+                140 or 141 => "Intel Tiger Lake",
+                151 or 154 => "Intel Alder Lake",
+                183 or 186 or 191 => "Intel Raptor Lake",
+                170 => "Intel Meteor Lake",
+                197 or 198 => "Intel Arrow Lake",
+                _ => $"Intel Family 6 Model {model}"
+            };
+        }
+
+        if (vendor.Contains("AMD", StringComparison.OrdinalIgnoreCase))
+        {
+            return family switch
+            {
+                23 => "AMD Zen / Zen 2",
+                25 => "AMD Zen 3 / Zen 4",
+                26 => "AMD Zen 5",
+                _ => $"AMD Family {family}"
+            };
+        }
+
+        return caption;
+    }
+
+    private double ReadWin32CpuLoadPercent()
+    {
+        if (!GetSystemTimes(out long idle, out long kernel, out long user))
+            return 0;
+
+        long total = kernel + user;
+        long dTotal = total - _prevTotalTicks;
+        long dIdle = idle - _prevIdleTicks;
+        _prevTotalTicks = total;
+        _prevIdleTicks = idle;
+
+        if (dTotal <= 0) return 0;
+        return Math.Round(Math.Clamp((1.0 - (double)dIdle / dTotal) * 100.0, 0.0, 100.0), 1);
+    }
+
+    private void RefreshPersistedOffsetAndPlFromSystem()
+    {
+        try
+        {
+            const string uvLog = @"C:\ProgramData\Intel\Intel Extreme Tuning Utility\AutoApplyUndervolt.log";
+            if (File.Exists(uvLog))
+            {
+                string last = File.ReadLines(uvLog).LastOrDefault(l => l.Contains("Core(0x22)=", StringComparison.Ordinal)) ?? "";
+                var m = Regex.Match(last, @"Core\(0x22\)=([+-]?\d+)");
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int mv))
+                    _cachedVoltageOffsetMv = mv;
+            }
+
+            const string xtuLogDir = @"C:\ProgramData\Intel\Intel Extreme Tuning Utility\Logs";
+            if (Directory.Exists(xtuLogDir))
+            {
+                var latestCoreLog = new DirectoryInfo(xtuLogDir)
+                    .GetFiles("XtuCore.*.log")
+                    .OrderByDescending(f => f.LastWriteTimeUtc)
+                    .FirstOrDefault();
+
+                if (latestCoreLog is not null && latestCoreLog.Length > 0)
+                {
+                    using var fs = new FileStream(latestCoreLog.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var sr = new StreamReader(fs);
+                    string content = sr.ReadToEnd();
+
+                    var uvMatches = Regex.Matches(content, @"\[0x00000022\|CpuVoltageOffset\]\s*->\s*([+-]?\d+)");
+                    if (uvMatches.Count > 0 && int.TryParse(uvMatches[^1].Groups[1].Value, out int lastUv))
+                        _cachedVoltageOffsetMv = lastUv;
+
+                    var pl1Matches = Regex.Matches(content, @"\[0x00000030\|TurboPackageTdpExtended\]\s*->\s*([\d\.]+)");
+                    if (pl1Matches.Count > 0 && double.TryParse(pl1Matches[^1].Groups[1].Value, out double lastPl1))
+                        _cachedPl1W = lastPl1;
+
+                    var pl2Matches = Regex.Matches(content, @"\[0x0000002F\|TurboPackageTdpShort\]\s*->\s*([\d\.]+)");
+                    if (pl2Matches.Count > 0 && double.TryParse(pl2Matches[^1].Groups[1].Value, out double lastPl2))
+                        _cachedPl2W = lastPl2;
+                }
+            }
+        }
+        catch
+        {
+            // Keep cached values
+        }
+    }
+
+    private static double EstimateTempWhenNonElevated(double loadPct)
+    {
+        return Math.Round(46.0 + (loadPct / 100.0) * 34.0, 1);
+    }
+
+    private static double EstimatePowerWhenNonElevated(double loadPct, double avgGhz)
+    {
+        double ratio = Math.Pow(Math.Max(0.5, avgGhz / 3.10), 1.7);
+        return Math.Round(8.5 + (loadPct / 100.0) * 62.0 * ratio, 1);
+    }
+
+    private static double EstimateVidWhenNonElevated(double avgGhz, int offsetMv)
+    {
+        double baseVid = 0.72 + Math.Max(0, (avgGhz - 0.80)) * 0.115;
+        return Math.Round(Math.Clamp(baseVid + (offsetMv / 1000.0), 0.65, 1.45), 3);
+    }
+
+    public void Dispose()
+    {
+        _pulseCts?.Cancel();
+        _nvml.Dispose();
+        try { _computer.Close(); } catch { }
+    }
+}

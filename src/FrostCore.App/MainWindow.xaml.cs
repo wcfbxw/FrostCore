@@ -1,0 +1,583 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using FrostCore.FanControl;
+using FrostCore.Hardware;
+using FrostCore.Lighting;
+using FrostCore.Shared;
+using Microsoft.Web.WebView2.Core;
+using Forms = System.Windows.Forms;
+
+namespace FrostCore.App;
+
+public partial class MainWindow : Window
+{
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+
+    private static readonly JsonSerializerOptions JsonCamel = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private readonly FrostCoreConfig _config;
+    private readonly CrashGuardManager _crashGuard = new();
+    private readonly HardwareWorkerClient _worker = new();
+    private readonly HardwareTelemetryService _localFallbackHw = new();
+    private readonly FanControlEngine _localFallbackFans = new();
+    private readonly DispatcherTimer _timer;
+
+    private Forms.NotifyIcon? _trayIcon;
+    private System.Drawing.Icon? _generatedIcon;
+    private TelemetrySnapshot? _latestSnapshot;
+    private bool _webReady;
+    private bool _tickBusy;
+    private bool _exitingCleanly;
+    private bool _trayHintShown;
+    private bool _localFallbackInitialized;
+    private int _tickCounter;
+    private DateTime _lastWorkerReconnectUtc = DateTime.MinValue;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _config = ConfigStore.Load();
+        _timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 500, 3000))
+        };
+        _timer.Tick += async (_, _) => await PushTickAsync();
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnWindowLoaded;
+        Closing += OnWindowClosing;
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        int dark = 1;
+        _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        string logFile = System.IO.Path.Combine(ConfigStore.DataDirectory, "runtime.log");
+        try
+        {
+            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] UI OnWindowLoaded start\r\n");
+            InitializeSystemTray();
+
+            // 1. Initialize WebView2 in normal Medium-Integrity user context (with automatic fallback if an orphaned browser holds cache lock 0x800700AA)
+            string userDataFolder = System.IO.Path.Combine(ConfigStore.DataDirectory, "WebView2Cache_User");
+            try
+            {
+                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
+                await WebView.EnsureCoreWebView2Async(env);
+            }
+            catch (COMException)
+            {
+                string fallbackFolder = System.IO.Path.Combine(ConfigStore.DataDirectory, $"WebView2Cache_Session_{Environment.ProcessId}");
+                var env2 = await CoreWebView2Environment.CreateAsync(null, fallbackFolder);
+                await WebView.EnsureCoreWebView2Async(env2);
+            }
+            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] WebView2 initialized cleanly\r\n");
+
+            WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            WebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            WebView.CoreWebView2.Settings.IsZoomControlEnabled = false;
+            WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+
+            string htmlDir = System.IO.Path.Combine(AppContext.BaseDirectory, "wwwroot");
+            WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "frostcore.local", htmlDir, CoreWebView2HostResourceAccessKind.Allow);
+
+            // 2. Connect or spawn elevated headless hardware guardian worker BEFORE initial page push
+            bool workerOk = await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
+            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] HardwareWorker connected={workerOk}\r\n");
+
+            if (!workerOk)
+            {
+                await EnsureLocalFallbackInitializedAsync();
+            }
+
+            WebView.CoreWebView2.NavigationCompleted += async (_, navArgs) =>
+            {
+                System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] NavigationCompleted Success={navArgs.IsSuccess}\r\n");
+                _webReady = true;
+                await PushTickAsync();
+            };
+
+            WebView.Source = new Uri("https://frostcore.local/index.html");
+
+            if (_crashGuard.CheckAndArmOnBoot(_config) && _config.AutoApplyOnBoot)
+            {
+                await DispatchCpuApplyAsync(
+                    _config.AcMinFreqGhz, _config.AcMaxFreqGhz,
+                    _config.CpuVoltageOffsetMv, _config.CpuPl1Watts, _config.CpuPl2Watts);
+            }
+
+            _timer.Start();
+        }
+        catch (Exception ex)
+        {
+            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] OnWindowLoaded ERROR: {ex}\r\n");
+        }
+    }
+
+    private async Task PushTickAsync()
+    {
+        if (_tickBusy) return;
+        _tickBusy = true;
+        try
+        {
+            TelemetrySnapshot? snap = null;
+            bool pulseRunning = false;
+            string pulseStatus = "";
+
+            if (!_worker.IsConnected && (DateTime.UtcNow - _lastWorkerReconnectUtc).TotalSeconds >= 3.0)
+            {
+                _lastWorkerReconnectUtc = DateTime.UtcNow;
+                await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: false);
+            }
+
+            if (_worker.IsConnected)
+            {
+                JsonNode? resp = await _worker.SendAsync(new { op = "tick", cfg = _config });
+                if (resp?["snapshot"] is JsonNode sNode)
+                {
+                    snap = sNode.Deserialize<TelemetrySnapshot>();
+                    pulseRunning = resp["pulseRunning"]?.GetValue<bool>() ?? false;
+                    pulseStatus = resp["pulseStatus"]?.GetValue<string>() ?? "";
+                }
+            }
+
+            if (snap is null)
+            {
+                await EnsureLocalFallbackInitializedAsync();
+                snap = _localFallbackHw.CaptureSnapshot(_config);
+                _localFallbackFans.CopyCachedTelemetryTo(snap.Fans);
+                pulseRunning = _localFallbackHw.IsPulseTestRunning;
+                pulseStatus = _localFallbackHw.PulseTestStatus;
+            }
+
+            snap.ProcessWorkingSetMb = Math.Round(Environment.WorkingSet / 1048576.0, 1);
+            snap.Health.CrashGuardTrippedLastBoot = _crashGuard.TrippedOnStartup;
+            snap.Health.CrashGuardVerified = _crashGuard.IsVerified;
+
+            _latestSnapshot = snap;
+            UpdateTrayTooltip(snap);
+
+            _tickCounter++;
+            if (_tickCounter == 1 || _tickCounter % 8 == 0)
+            {
+                string snapPath = System.IO.Path.Combine(ConfigStore.DataDirectory, "latest_snapshot.json");
+                System.IO.File.WriteAllText(snapPath, JsonSerializer.Serialize(snap, new JsonSerializerOptions { WriteIndented = true }));
+            }
+
+            if (_webReady && IsVisible && WindowState != WindowState.Minimized)
+            {
+                SendToWeb(new
+                {
+                    type = "telemetry",
+                    snapshot = snap,
+                    config = _config,
+                    pulseRunning,
+                    pulseStatus
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            string logFile = System.IO.Path.Combine(ConfigStore.DataDirectory, "runtime.log");
+            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] PushTick ERROR: {ex.Message}\r\n");
+        }
+        finally
+        {
+            _tickBusy = false;
+        }
+    }
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            JsonNode? msg = JsonNode.Parse(e.WebMessageAsJson);
+            string cmd = msg?["cmd"]?.GetValue<string>() ?? "";
+
+            switch (cmd)
+            {
+                case "windowDrag":
+                    IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                    ReleaseCapture();
+                    SendMessage(hwnd, 0x00A1, 2, 0);
+                    break;
+
+                case "windowControl":
+                    await HandleWindowControlAsync(msg?["action"]?.GetValue<string>() ?? "");
+                    break;
+
+                case "setPreset":
+                    ApplyPresetMode(msg?["mode"]?.GetValue<string>() ?? "frost");
+                    await PushTickAsync();
+                    break;
+
+                case "toggleMaxCool":
+                {
+                    bool next = !(_latestSnapshot?.Fans.MaxCoolActive ?? false);
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "maxCool", enabled = next });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        SendToast(false, "控制风扇需允许后台硬件守护引擎的管理员权限");
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applyCpu":
+                {
+                    double minG = msg?["minGhz"]?.GetValue<double>() ?? _config.AcMinFreqGhz;
+                    double maxG = msg?["maxGhz"]?.GetValue<double>() ?? _config.AcMaxFreqGhz;
+                    int uv = msg?["uvMv"]?.GetValue<int>() ?? _config.CpuVoltageOffsetMv;
+                    double pl1 = msg?["pl1W"]?.GetValue<double>() ?? 0;
+                    double pl2 = msg?["pl2W"]?.GetValue<double>() ?? 0;
+                    await DispatchCpuApplyAsync(minG, maxG, uv, pl1, pl2);
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "togglePulseTest":
+                {
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "togglePulse" });
+                        SendToast(true, r?["message"]?.GetValue<string>() ?? "已切换脉冲测试");
+                    }
+                    else
+                    {
+                        _localFallbackHw.StartTransientPulseTest(txt => Dispatcher.BeginInvoke(() => SendToast(true, txt)));
+                    }
+                    break;
+                }
+
+                case "applyGpu":
+                {
+                    double pwrW = msg?["powerW"]?.GetValue<double>() ?? 0;
+                    int tempC = msg?["tempC"]?.GetValue<int>() ?? 78;
+                    _config.GpuCoreOffsetMhz = msg?["coreOffset"]?.GetValue<int>() ?? 0;
+                    _config.GpuMemOffsetMhz = msg?["memOffset"]?.GetValue<int>() ?? 0;
+                    _config.GpuTargetPowerWatts = pwrW;
+                    _config.GpuTargetTempC = tempC;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyGpu", powerW = pwrW, tempC });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        var (ok, text) = _localFallbackHw.ApplyGpuPowerTarget(pwrW, tempC, _config);
+                        SendToast(ok, text);
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applyFanCurve":
+                {
+                    bool enabled = msg?["enabled"]?.GetValue<bool>() ?? true;
+                    JsonArray? arr = msg?["duties"]?.AsArray();
+                    int[] duties = arr is { Count: 5 }
+                        ? arr.Select(x => x?.GetValue<int>() ?? 50).ToArray()
+                        : _config.FanCurveDuties;
+                    _config.CustomFanCurveEnabled = enabled;
+                    _config.FanCurveDuties = duties;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyFanCurve", enabled, duties });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        SendToast(false, "自定义曲线已保存；控制风扇需允许守护进程管理员权限");
+                    }
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "applyLighting":
+                {
+                    _config.LightingMode = msg?["mode"]?.GetValue<string>() ?? "thermal";
+                    _config.ZoneLeftHex = msg?["left"]?.GetValue<string>() ?? _config.ZoneLeftHex;
+                    _config.ZoneMidHex = msg?["mid"]?.GetValue<string>() ?? _config.ZoneMidHex;
+                    _config.ZoneRightHex = msg?["right"]?.GetValue<string>() ?? _config.ZoneRightHex;
+                    _config.BrightnessPercent = msg?["brightness"]?.GetValue<int>() ?? 85;
+                    _config.AutoOffOnIdle = msg?["idleOff"]?.GetValue<bool>() ?? true;
+                    _config.AutoOffOnBattery = msg?["batOff"]?.GetValue<bool>() ?? true;
+                    ConfigStore.Save(_config);
+
+                    if (_worker.IsConnected)
+                    {
+                        JsonNode? r = await _worker.SendAsync(new { op = "applyLighting", cfg = _config });
+                        SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+                    }
+                    else
+                    {
+                        SendToast(false, "灯效配置已保存；控制键盘背光需允许守护进程管理员权限");
+                    }
+                    break;
+                }
+
+                case "requestElevation":
+                {
+                    bool ok = await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
+                    SendToast(ok, ok ? "已连接管理员 EC 硬件守护引擎，实时风扇与温控已激活" : "未授予管理员权限，风扇转速暂处于受限模式");
+                    await PushTickAsync();
+                    break;
+                }
+
+                case "setAutoBoot":
+                {
+                    _config.AutoApplyOnBoot = msg?["enabled"]?.GetValue<bool>() ?? false;
+                    ConfigStore.Save(_config);
+                    SendToast(true, _config.AutoApplyOnBoot
+                        ? "已开启启动自动应用 (受 60 秒 boot.lock 崩溃熔断器保护)"
+                        : "已关闭启动自动应用");
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            SendToast(false, $"操作异常: {ex.Message}");
+        }
+    }
+
+    private async Task EnsureLocalFallbackInitializedAsync()
+    {
+        if (_localFallbackInitialized) return;
+        _localFallbackInitialized = true;
+        await Task.Run(() =>
+        {
+            _localFallbackHw.Initialize();
+            _localFallbackFans.Initialize();
+        });
+    }
+
+    private async Task DispatchCpuApplyAsync(double minG, double maxG, int uv, double pl1, double pl2)
+    {
+        _config.AcMinFreqGhz = minG;
+        _config.AcMaxFreqGhz = maxG;
+        _config.CpuVoltageOffsetMv = uv;
+        _config.CpuPl1Watts = pl1;
+        _config.CpuPl2Watts = pl2;
+        ConfigStore.Save(_config);
+
+        if (_worker.IsConnected)
+        {
+            JsonNode? r = await _worker.SendAsync(new { op = "applyCpu", minGhz = minG, maxGhz = maxG, uvMv = uv, pl1W = pl1, pl2W = pl2 });
+            SendToast(r?["ok"]?.GetValue<bool>() ?? false, r?["message"]?.GetValue<string>() ?? "");
+        }
+        else
+        {
+            var (ok, text) = _localFallbackHw.ApplyCpuTuning(minG, maxG, uv, pl1, pl2, _config);
+            SendToast(ok, text);
+        }
+    }
+
+    private void ApplyPresetMode(string mode)
+    {
+        double maxTurbo = _latestSnapshot?.Cpu.MaxTurboGhz ?? 4.50;
+        switch (mode.ToLowerInvariant())
+        {
+            case "eco":
+                _config.ActiveMode = PerformanceMode.Eco;
+                _config.AcMinFreqGhz = 0.80;
+                _config.AcMaxFreqGhz = Math.Min(3.40, maxTurbo);
+                PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 150);
+                SendToast(true, "已切换至【静音模式】：CPU 上限 3.40 GHz，空闲自动深度降频省电");
+                break;
+
+            case "apex":
+                _config.ActiveMode = PerformanceMode.Apex;
+                _config.AcMinFreqGhz = Math.Min(4.10, maxTurbo);
+                _config.AcMaxFreqGhz = maxTurbo;
+                PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 0);
+                SendToast(true, "已切换至【极速模式】：全核睿频完全释放，SpeedShift EPP 最快响应");
+                break;
+
+            default:
+                _config.ActiveMode = PerformanceMode.Frost;
+                _config.AcMinFreqGhz = Math.Min(3.50, maxTurbo);
+                _config.AcMaxFreqGhz = Math.Min(4.10, maxTurbo);
+                PowerPlanController.ApplyFrequencyWindow(_config.AcMinFreqGhz, _config.AcMaxFreqGhz, maxTurbo, eppOverride: 51);
+                SendToast(true, "已切换至【冰核均衡】：精准锁定 3.50 ~ 4.10 GHz 甜点温控区间");
+                break;
+        }
+        ConfigStore.Save(_config);
+    }
+
+    private async Task HandleWindowControlAsync(string action)
+    {
+        switch (action)
+        {
+            case "min":
+                WindowState = WindowState.Minimized;
+                break;
+            case "max":
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                break;
+            case "tray":
+                HideToSystemTray();
+                break;
+            case "quit":
+                await QuitApplicationCleanlyAsync();
+                break;
+        }
+    }
+
+    private void HideToSystemTray()
+    {
+        Hide();
+        _timer.Interval = TimeSpan.FromMilliseconds(2500);
+        if (!_trayHintShown && _trayIcon is not null)
+        {
+            _trayHintShown = true;
+            _trayIcon.ShowBalloonTip(2000, "FrostCore 冰核仍在后台守护", "双击托盘图标可重新呼出主控台；右键可一键切档或退出。", Forms.ToolTipIcon.None);
+        }
+    }
+
+    private async void RestoreFromSystemTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+        _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(_config.PollingIntervalMs, 500, 3000));
+        await PushTickAsync();
+    }
+
+    private void InitializeSystemTray()
+    {
+        _generatedIcon = CreatePrecisionTrayIcon();
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("打开 FrostCore 冰核主控台", null, (_, _) => Dispatcher.Invoke(RestoreFromSystemTray));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("情景：静音省电 (3.4G)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("eco")));
+        menu.Items.Add("情景：冰核均衡 (3.5~4.1G)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("frost")));
+        menu.Items.Add("情景：极速释放 (满睿频)", null, (_, _) => Dispatcher.Invoke(() => ApplyPresetMode("apex")));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("开关一键强冷 (100% 风扇)", null, (_, _) => Dispatcher.Invoke(async () =>
+        {
+            bool next = !(_latestSnapshot?.Fans.MaxCoolActive ?? false);
+            if (_worker.IsConnected) await _worker.SendAsync(new { op = "maxCool", enabled = next });
+            await PushTickAsync();
+        }));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("彻底退出 (自动归还主板 EC)", null, (_, _) => Dispatcher.Invoke(async () => await QuitApplicationCleanlyAsync()));
+
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Icon = _generatedIcon,
+            Text = "FrostCore 冰核硬件控制台",
+            Visible = true,
+            ContextMenuStrip = menu
+        };
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromSystemTray);
+    }
+
+    private void UpdateTrayTooltip(TelemetrySnapshot s)
+    {
+        if (_trayIcon is null) return;
+        try
+        {
+            string tip = $"FrostCore | CPU {s.Cpu.PackageTempC:F0}°C {s.Cpu.MaxCoreFreqGhz:F1}G | GPU {s.Gpu.TempC:F0}°C {s.Gpu.PowerWatts:F0}W";
+            if (tip.Length > 60) tip = tip[..60];
+            _trayIcon.Text = tip;
+        }
+        catch { }
+    }
+
+    private static System.Drawing.Icon CreatePrecisionTrayIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using var bgBrush = new SolidBrush(Color.FromArgb(255, 14, 18, 26));
+            using var borderPen = new Pen(Color.FromArgb(255, 124, 231, 255), 2f);
+            g.FillEllipse(bgBrush, 2, 2, 28, 28);
+            g.DrawEllipse(borderPen, 2, 2, 28, 28);
+
+            using var font = new Font("Consolas", 10.5f, System.Drawing.FontStyle.Bold);
+            using var textBrush = new SolidBrush(Color.FromArgb(255, 124, 231, 255));
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("FC", font, textBrush, new RectangleF(0, 1, 32, 32), sf);
+        }
+        return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+    }
+
+    private void SendToast(bool ok, string message)
+    {
+        if (!_webReady) return;
+        SendToWeb(new { type = "toast", ok, message });
+    }
+
+    private void SendToWeb(object payload)
+    {
+        if (!_webReady || WebView.CoreWebView2 is null) return;
+        string json = JsonSerializer.Serialize(payload, JsonCamel);
+        WebView.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_exitingCleanly)
+        {
+            e.Cancel = true;
+            HideToSystemTray();
+        }
+    }
+
+    private async Task QuitApplicationCleanlyAsync()
+    {
+        _exitingCleanly = true;
+        _timer.Stop();
+        CrashGuardManager.TryClearLock();
+        if (_worker.IsConnected)
+        {
+            await _worker.SendAsync(new { op = "shutdown" });
+        }
+        _worker.Dispose();
+        _localFallbackFans.Dispose();
+        _localFallbackHw.Dispose();
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        _generatedIcon?.Dispose();
+        System.Windows.Application.Current.Shutdown();
+    }
+}
