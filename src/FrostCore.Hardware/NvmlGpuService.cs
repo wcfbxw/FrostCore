@@ -172,6 +172,8 @@ public sealed class NvmlGpuService : IDisposable
                 _maxMemMhz = (int)maxMem;
 
             _closedLoopClockCapMhz = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+            // Clear any leftover driver-level clock cap from previous sessions
+            NvmlDeviceResetGpuLockedClocks(_device);
             TryInitializeNvApi();
             _initialized = true;
             return true;
@@ -436,12 +438,13 @@ public sealed class NvmlGpuService : IDisposable
             return;
         }
 
-        if ((!hasPowerTarget || _directPowerSupported) && !overTemp)
+        int maxAllowed = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
+        bool needPowerLoop = hasPowerTarget && !_directPowerSupported;
+        if (!needPowerLoop && !overTemp && _closedLoopClockCapMhz >= maxAllowed)
             return;
 
-        int maxAllowed = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
-        bool overPower = hasPowerTarget && !_directPowerSupported && gpu.PowerWatts > config.GpuTargetPowerWatts + 2.5;
-        bool underBudget = (!hasPowerTarget || gpu.PowerWatts < config.GpuTargetPowerWatts - 6.0) &&
+        bool overPower = needPowerLoop && gpu.PowerWatts > config.GpuTargetPowerWatts + 2.5;
+        bool underBudget = (!needPowerLoop || gpu.PowerWatts < config.GpuTargetPowerWatts - 6.0) &&
                            (!config.GpuTempLimitEnabled || gpu.TempC <= config.GpuTargetTempC - 2);
 
         if (overPower || overTemp)
