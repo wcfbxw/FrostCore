@@ -19,7 +19,7 @@ public sealed class FrostCoreConfig
     // CPU Settings
     public double AcMinFreqGhz { get; set; } = 3.50;
     public double AcMaxFreqGhz { get; set; } = 4.10;
-    public int CpuVoltageOffsetMv { get; set; } = -75;
+    public int CpuVoltageOffsetMv { get; set; } = 0;
     public double CpuPl1Watts { get; set; } = 0; // 0 = Unlimited
     public double CpuPl2Watts { get; set; } = 0; // 0 = Unlimited
     public bool AutoApplyOnBoot { get; set; } = false;

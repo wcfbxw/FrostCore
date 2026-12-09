@@ -37,6 +37,7 @@ public sealed class CpuTelemetry
     public double TotalLoadPercent { get; set; }
     public double[] CoreFrequenciesGhz { get; set; } = [];
     public int ActiveVoltageOffsetMv { get; set; }
+    public double TdpWatts { get; set; }
     public double ActivePl1Watts { get; set; } = 4095.875;
     public double ActivePl2Watts { get; set; } = 4095.875;
     public bool IsPl1Unlimited => ActivePl1Watts >= 500.0 || ActivePl1Watts <= 0;

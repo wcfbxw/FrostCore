@@ -46,9 +46,12 @@ public sealed class HardwareTelemetryService : IDisposable
     private int _logicalCores = Environment.ProcessorCount;
     private double _baseClockGhz = 3.10;
     private double _maxTurboGhz = 4.50;
-    private int _cachedVoltageOffsetMv = -75;
+    private double _tdpWatts;
+    private bool _isMultiplierUnlocked;
+    private int _cachedVoltageOffsetMv;
     private double _cachedPl1W = 4095.875;
     private double _cachedPl2W = 4095.875;
+    private double _raplPowerUnitW = 0.125;
     private DateTime _lastXtuLogCheck = DateTime.MinValue;
 
     public bool IsPulseTestRunning { get; private set; }
@@ -118,9 +121,10 @@ public sealed class HardwareTelemetryService : IDisposable
         }
 
         BindRing0CpuRegAccess();
+        ProbeIntelMsrStaticSpecs();
         _ = ReadWin32CpuLoadPercent();
         RefreshPersistedOffsetAndPlFromSystem();
-        FrostLogger.Info("CPU", $"Initialized HardwareTelemetryService: CPU='{_cpuName}' [{_archTag}], {_physicalCores}C/{_logicalCores}T, Base={_baseClockGhz:F2}GHz, MaxTurbo={_maxTurboGhz:F2}GHz, Elevated={_isElevated}, Ring0Msr={_readCpuReg is not null}");
+        FrostLogger.Info("CPU", $"Initialized HardwareTelemetryService: CPU='{_cpuName}' [{_archTag}], {_physicalCores}C/{_logicalCores}T, Base={_baseClockGhz:F2}GHz, MaxTurbo={_maxTurboGhz:F2}GHz, TDP={_tdpWatts:F0}W, PL1={_cachedPl1W:F1}W, PL2={_cachedPl2W:F1}W, Elevated={_isElevated}, Ring0Msr={_readCpuReg is not null}");
     }
 
     public TelemetrySnapshot CaptureSnapshot(FrostCoreConfig config)
@@ -167,6 +171,8 @@ public sealed class HardwareTelemetryService : IDisposable
         cpu.LogicalProcessors = _logicalCores;
         cpu.BaseClockGhz = _baseClockGhz;
         cpu.MaxTurboGhz = _maxTurboGhz;
+        cpu.TdpWatts = _tdpWatts;
+        cpu.IsMultiplierUnlocked = _isMultiplierUnlocked;
         cpu.ActiveVoltageOffsetMv = _cachedVoltageOffsetMv;
         cpu.ActivePl1Watts = _cachedPl1W;
         cpu.ActivePl2Watts = _cachedPl2W;
@@ -502,6 +508,7 @@ public sealed class HardwareTelemetryService : IDisposable
                 _cpuName = rawName.Contains("0000", StringComparison.OrdinalIgnoreCase)
                     ? $"{_archTag} ({_physicalCores}C/{_logicalCores}T ES)"
                     : rawName;
+                _tdpWatts = EstimateFallbackCpuTdpWatts(rawName, _physicalCores);
                 break;
             }
         }
@@ -511,19 +518,32 @@ public sealed class HardwareTelemetryService : IDisposable
         }
     }
 
+    private static double EstimateFallbackCpuTdpWatts(string rawName, int cores)
+    {
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}HX\b", RegexOptions.IgnoreCase)) return 55;
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}HK\b", RegexOptions.IgnoreCase)) return 45;
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}K(F|S)?\b", RegexOptions.IgnoreCase)) return cores >= 8 ? 95 : 91;
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}H(S|Q)?\b", RegexOptions.IgnoreCase)) return 45;
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}U\b", RegexOptions.IgnoreCase)) return 15;
+        if (Regex.IsMatch(rawName, @"\b\d{4,5}P\b", RegexOptions.IgnoreCase)) return 28;
+        return cores >= 8 ? 95 : (cores >= 6 ? 65 : 45);
+    }
+
     private static string DecodeMicroarchitecture(string vendor, string caption)
     {
-        var m = Regex.Match(caption, @"Family\s+(\d+)\s+Model\s+(\d+)", RegexOptions.IgnoreCase);
+        var m = Regex.Match(caption, @"Family\s+(\d+)\s+Model\s+(\d+)(?:\s+Stepping\s+(\d+))?", RegexOptions.IgnoreCase);
         if (!m.Success) return vendor.Contains("AMD", StringComparison.OrdinalIgnoreCase) ? "AMD Ryzen" : "Intel Core";
 
         int family = int.Parse(m.Groups[1].Value);
         int model = int.Parse(m.Groups[2].Value);
+        int stepping = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 10;
 
         if (vendor.Contains("Intel", StringComparison.OrdinalIgnoreCase) && family == 6)
         {
             return model switch
             {
-                158 or 142 => "Intel Coffee Lake",
+                94 or 78 => "Intel Skylake",
+                158 or 142 => stepping <= 9 ? "Intel Kaby Lake" : "Intel Coffee Lake",
                 165 or 166 => "Intel Comet Lake",
                 167 => "Intel Rocket Lake",
                 140 or 141 => "Intel Tiger Lake",
@@ -564,8 +584,95 @@ public sealed class HardwareTelemetryService : IDisposable
         return Math.Round(Math.Clamp((1.0 - (double)dIdle / dTotal) * 100.0, 0.0, 100.0), 1);
     }
 
+    private void ProbeIntelMsrStaticSpecs()
+    {
+        if (_readCpuReg is null && PawnIo.IsInstalled)
+            BindRing0CpuRegAccess();
+        if (_readCpuReg is null || !_archTag.StartsWith("Intel", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            // 1. MSR_PLATFORM_INFO (0x0CE): Bits 15:8 = Max Non-Turbo Ratio, Bit 28 = Programmable Ratio Limit (Unlocked K/HK/HX/ES)
+            if (_readCpuReg(0x0CE, out uint ceEax, out _) && ceEax != 0)
+            {
+                uint baseRatio = (ceEax >> 8) & 0xFFu;
+                if (baseRatio is >= 8u and <= 55u)
+                    _baseClockGhz = Math.Round(baseRatio * 0.1, 2);
+
+                _isMultiplierUnlocked = (ceEax & (1u << 28)) != 0;
+            }
+
+            // 2. MSR_TURBO_RATIO_LIMIT (0x1AD): Bits 7:0 = 1-Core Max Turbo Ratio (100 MHz units)
+            if (_readCpuReg(0x1AD, out uint trlEax, out _) && trlEax != 0)
+            {
+                uint maxRatio1C = trlEax & 0xFFu;
+                if (maxRatio1C is >= 16u and <= 68u)
+                {
+                    double msrMaxGhz = Math.Round(maxRatio1C * 0.1, 2);
+                    if (msrMaxGhz >= _baseClockGhz)
+                        _maxTurboGhz = msrMaxGhz;
+                }
+            }
+
+            // 3. MSR_RAPL_POWER_UNIT (0x606): Bits 3:0 = Power Units (1 / 2^val Watts)
+            if (_readCpuReg(0x606, out uint unitEax, out _) && unitEax != 0)
+            {
+                int pwrShift = (int)(unitEax & 0xFu);
+                if (pwrShift is >= 1 and <= 12)
+                    _raplPowerUnitW = 1.0 / (1 << pwrShift);
+            }
+
+            // 4. MSR_PKG_POWER_INFO (0x614): Bits 14:0 = Thermal Spec Power (TDP in RAPL units)
+            if (_readCpuReg(0x614, out uint infoEax, out _) && infoEax != 0)
+            {
+                double specTdp = Math.Round((infoEax & 0x7FFFu) * _raplPowerUnitW, 1);
+                if (specTdp is >= 5.0 and <= 350.0)
+                    _tdpWatts = specTdp;
+            }
+        }
+        catch (Exception ex)
+        {
+            FrostLogger.Warn("CPU", $"ProbeIntelMsrStaticSpecs warning: {ex.Message}");
+        }
+    }
+
+    private bool RefreshLiveMsrPowerLimits()
+    {
+        if (_readCpuReg is null && PawnIo.IsInstalled)
+            BindRing0CpuRegAccess();
+        if (_readCpuReg is null || !_archTag.StartsWith("Intel", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        try
+        {
+            // MSR_PKG_POWER_LIMIT (0x610):
+            // EAX[14:0] = PL1 limit, EAX[15] = PL1 enable
+            // EDX[14:0] = PL2 limit, EDX[15] = PL2 enable
+            if (_readCpuReg(0x610, out uint plEax, out uint plEdx) && (plEax != 0 || plEdx != 0))
+            {
+                bool pl1En = (plEax & 0x8000u) != 0;
+                double pl1 = Math.Round((plEax & 0x7FFFu) * _raplPowerUnitW, 1);
+                _cachedPl1W = (pl1En && pl1 > 1.0) ? pl1 : 4095.875;
+
+                bool pl2En = (plEdx & 0x8000u) != 0;
+                double pl2 = Math.Round((plEdx & 0x7FFFu) * _raplPowerUnitW, 1);
+                _cachedPl2W = (pl2En && pl2 > 1.0) ? pl2 : 4095.875;
+                return true;
+            }
+        }
+        catch
+        {
+            // Keep cached PL1/PL2
+        }
+        return false;
+    }
+
     private void RefreshPersistedOffsetAndPlFromSystem()
     {
+        // Always prefer live hardware MSR 0x610 RAPL power limits first!
+        bool hasLiveMsrPl = RefreshLiveMsrPowerLimits();
+
         try
         {
             const string uvLog = @"C:\ProgramData\Intel\Intel Extreme Tuning Utility\AutoApplyUndervolt.log";
@@ -595,13 +702,16 @@ public sealed class HardwareTelemetryService : IDisposable
                     if (uvMatches.Count > 0 && int.TryParse(uvMatches[^1].Groups[1].Value, out int lastUv))
                         _cachedVoltageOffsetMv = lastUv;
 
-                    var pl1Matches = Regex.Matches(content, @"\[0x00000030\|TurboPackageTdpExtended\]\s*->\s*([\d\.]+)");
-                    if (pl1Matches.Count > 0 && double.TryParse(pl1Matches[^1].Groups[1].Value, out double lastPl1))
-                        _cachedPl1W = lastPl1;
+                    if (!hasLiveMsrPl)
+                    {
+                        var pl1Matches = Regex.Matches(content, @"\[0x00000030\|TurboPackageTdpExtended\]\s*->\s*([\d\.]+)");
+                        if (pl1Matches.Count > 0 && double.TryParse(pl1Matches[^1].Groups[1].Value, out double lastPl1))
+                            _cachedPl1W = lastPl1;
 
-                    var pl2Matches = Regex.Matches(content, @"\[0x0000002F\|TurboPackageTdpShort\]\s*->\s*([\d\.]+)");
-                    if (pl2Matches.Count > 0 && double.TryParse(pl2Matches[^1].Groups[1].Value, out double lastPl2))
-                        _cachedPl2W = lastPl2;
+                        var pl2Matches = Regex.Matches(content, @"\[0x0000002F\|TurboPackageTdpShort\]\s*->\s*([\d\.]+)");
+                        if (pl2Matches.Count > 0 && double.TryParse(pl2Matches[^1].Groups[1].Value, out double lastPl2))
+                            _cachedPl2W = lastPl2;
+                    }
                 }
             }
         }

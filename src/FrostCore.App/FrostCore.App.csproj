@@ -8,7 +8,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>FrostCore</AssemblyName>
     <Product>FrostCore 冰核</Product>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <ApplicationIcon>frostcore.ico</ApplicationIcon>
   </PropertyGroup>
 

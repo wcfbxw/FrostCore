@@ -613,14 +613,14 @@
                 <span style="color:var(--ink-mid)">长时持续功耗上限 (PL1)</span>
                 <span id="cpu-pl1-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
               </div>
-              <input id="in-cpu-pl1" type="range" min="35" max="155" step="5" value="155" oninput="onCpuDraftChange()" class="fader" />
+              <input id="in-cpu-pl1" type="range" min="35" max="220" step="5" value="220" oninput="onCpuDraftChange()" class="fader" />
             </div>
             <div>
               <div class="row-between" style="font-size:12px;margin-bottom:7px">
                 <span style="color:var(--ink-mid)">短时爆发功耗上限 (PL2)</span>
                 <span id="cpu-pl2-lbl" class="mono" style="font-weight:700">无限制 (UNLIMITED)</span>
               </div>
-              <input id="in-cpu-pl2" type="range" min="45" max="155" step="5" value="155" oninput="onCpuDraftChange()" class="fader" />
+              <input id="in-cpu-pl2" type="range" min="45" max="220" step="5" value="220" oninput="onCpuDraftChange()" class="fader" />
             </div>
           </div>
 
@@ -1228,19 +1228,39 @@
       document.getElementById('hero-gpu-maxw').textContent = s.gpu.maxVbiosPowerLimitWatts > 0 ? `${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)} W` : '--';
       document.getElementById('hero-gpu-vram').textContent = `${s.gpu.vramUsedGb.toFixed(1)} / ${s.gpu.vramTotalGb.toFixed(0)}G`;
 
-      // VU Bars (Accurate Unlimited handling!)
-      document.getElementById('tag-vbios').textContent = `VBIOS ${s.gpu.vbiosVersion} · MAX ${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)}W`;
-      if (s.cpu.activePl1Watts >= 500 || s.cpu.activePl1Watts <= 0) {
-        document.getElementById('vu-cpu-txt').innerHTML = `${s.cpu.packagePowerWatts.toFixed(1)} W <small style="color:var(--cryo)">(PL1: UNLIMITED)</small>`;
-        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, 130, '#7ce7ff');
+      // VU Bars (Hardware MSR TDP/PL1/PL2 & Multi-tier VBIOS TGP)
+      const vbMaxW = s.gpu.maxVbiosPowerLimitWatts || 0;
+      document.getElementById('tag-vbios').textContent = vbMaxW > 0
+        ? `VBIOS ${s.gpu.vbiosVersion} · MAX ${vbMaxW.toFixed(0)}W`
+        : `VBIOS ${s.gpu.vbiosVersion}`;
+
+      const effPl1 = (s.cpu.activePl1Watts > 0 && s.cpu.activePl1Watts < 500)
+        ? s.cpu.activePl1Watts
+        : ((cfg.cpuPl1Watts > 0 && cfg.cpuPl1Watts < 500) ? cfg.cpuPl1Watts : 0);
+      const effPl2 = (s.cpu.activePl2Watts > 0 && s.cpu.activePl2Watts < 500)
+        ? s.cpu.activePl2Watts
+        : ((cfg.cpuPl2Watts > 0 && cfg.cpuPl2Watts < 500) ? cfg.cpuPl2Watts : 0);
+      const cpuTdp = s.cpu.tdpWatts || 0;
+
+      if (effPl1 <= 0) {
+        const tdpNote = cpuTdp > 0
+          ? `(TDP ${cpuTdp.toFixed(0)}W · 功耗墙已解锁)`
+          : `(功耗墙未限制)`;
+        document.getElementById('vu-cpu-txt').innerHTML = `${s.cpu.packagePowerWatts.toFixed(1)} W <small style="color:var(--cryo)">${tdpNote}</small>`;
+        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, cpuTdp > 0 ? Math.max(110, Math.round(cpuTdp * 1.45)) : 130, '#7ce7ff');
       } else {
-        document.getElementById('vu-cpu-txt').textContent = `${s.cpu.packagePowerWatts.toFixed(1)} / ${s.cpu.activePl1Watts.toFixed(0)} W`;
-        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, s.cpu.activePl1Watts, '#7ce7ff');
+        const pl2Note = effPl2 > effPl1 + 1 ? ` <small style="color:var(--cryo)">(PL2 ${effPl2.toFixed(0)}W)</small>` : '';
+        document.getElementById('vu-cpu-txt').innerHTML = `${s.cpu.packagePowerWatts.toFixed(1)} / ${effPl1.toFixed(0)} W${pl2Note}`;
+        renderVuBar('vu-cpu', s.cpu.packagePowerWatts, effPl1, '#7ce7ff');
       }
 
-      const gpuCap = s.gpu.enforcedPowerLimitWatts > 0 ? s.gpu.enforcedPowerLimitWatts : (s.gpu.maxVbiosPowerLimitWatts || 135);
-      document.getElementById('vu-gpu-txt').textContent = `${s.gpu.powerWatts.toFixed(1)} / ${gpuCap.toFixed(0)} W`;
-      renderVuBar('vu-gpu', s.gpu.powerWatts, gpuCap, '#32d74b');
+      const gpuCap = s.gpu.enforcedPowerLimitWatts > 0
+        ? s.gpu.enforcedPowerLimitWatts
+        : (vbMaxW > 0 ? vbMaxW : (s.gpu.defaultPowerLimitWatts > 0 ? s.gpu.defaultPowerLimitWatts : 0));
+      document.getElementById('vu-gpu-txt').textContent = gpuCap > 0
+        ? `${s.gpu.powerWatts.toFixed(1)} / ${gpuCap.toFixed(0)} W`
+        : `${s.gpu.powerWatts.toFixed(1)} W`;
+      renderVuBar('vu-gpu', s.gpu.powerWatts, gpuCap > 0 ? gpuCap : 135, '#32d74b');
 
       const diagEl = document.getElementById('diag-pstate');
       diagEl.textContent = s.health.gpuIdleDiagnosticText;
@@ -1303,11 +1323,15 @@
       // GPU Page Static Details
       document.getElementById('gpu-full-name').textContent = s.gpu.name;
       document.getElementById('gpu-vbios-lbl').textContent = `VBIOS ${s.gpu.vbiosVersion}`;
-      document.getElementById('gpu-def-w').textContent = `${s.gpu.defaultPowerLimitWatts.toFixed(0)} W`;
-      document.getElementById('gpu-max-w').textContent = `${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)} W`;
+      document.getElementById('gpu-def-w').textContent = s.gpu.defaultPowerLimitWatts > 0 ? `${s.gpu.defaultPowerLimitWatts.toFixed(0)} W` : '--';
+      document.getElementById('gpu-max-w').textContent = s.gpu.maxVbiosPowerLimitWatts > 0 ? `${s.gpu.maxVbiosPowerLimitWatts.toFixed(0)} W` : '--';
       document.getElementById('gpu-bus-txt').textContent = s.gpu.busInterface;
       if (s.gpu.maxVbiosPowerLimitWatts > 40) {
         gpuMaxLimitW = Math.round(s.gpu.maxVbiosPowerLimitWatts);
+        const gpuMinSliderW = (s.gpu.minPowerLimitWatts >= 30 && s.gpu.minPowerLimitWatts < gpuMaxLimitW - 15)
+          ? Math.round(s.gpu.minPowerLimitWatts)
+          : Math.max(35, Math.round(gpuMaxLimitW * 0.45));
+        document.getElementById('in-g-pwr').min = gpuMinSliderW;
         document.getElementById('in-g-pwr').max = gpuMaxLimitW;
       }
 
@@ -1503,8 +1527,8 @@
       document.getElementById('in-cpu-min').value = cfg.acMinFreqGhz > 0 ? cfg.acMinFreqGhz : s.cpu.lockedMinFreqGhz;
       document.getElementById('in-cpu-max').value = cfg.acMaxFreqGhz > 0 ? cfg.acMaxFreqGhz : s.cpu.lockedMaxFreqGhz;
       document.getElementById('in-cpu-uv').value = (typeof cfg.cpuVoltageOffsetMv === 'number') ? cfg.cpuVoltageOffsetMv : s.cpu.activeVoltageOffsetMv;
-      document.getElementById('in-cpu-pl1').value = (cfg.cpuPl1Watts > 0 && cfg.cpuPl1Watts < 155) ? Math.round(cfg.cpuPl1Watts) : 155;
-      document.getElementById('in-cpu-pl2').value = (cfg.cpuPl2Watts > 0 && cfg.cpuPl2Watts < 155) ? Math.round(cfg.cpuPl2Watts) : 155;
+      document.getElementById('in-cpu-pl1').value = (cfg.cpuPl1Watts > 0 && cfg.cpuPl1Watts < 220) ? Math.round(cfg.cpuPl1Watts) : 220;
+      document.getElementById('in-cpu-pl2').value = (cfg.cpuPl2Watts > 0 && cfg.cpuPl2Watts < 220) ? Math.round(cfg.cpuPl2Watts) : 220;
       document.getElementById('tog-autoboot').classList.toggle('on', !!cfg.autoApplyOnBoot);
       syncCpuUi();
 
@@ -1579,8 +1603,8 @@
 
       const p1 = parseInt(document.getElementById('in-cpu-pl1').value, 10);
       const p2 = parseInt(document.getElementById('in-cpu-pl2').value, 10);
-      document.getElementById('cpu-pl1-lbl').textContent = p1 >= 155 ? '无限制 (UNLIMITED)' : `${p1} W`;
-      document.getElementById('cpu-pl2-lbl').textContent = p2 >= 155 ? '无限制 (UNLIMITED)' : `${p2} W`;
+      document.getElementById('cpu-pl1-lbl').textContent = p1 >= 220 ? '无限制 (UNLIMITED)' : `${p1} W`;
+      document.getElementById('cpu-pl2-lbl').textContent = p2 >= 220 ? '无限制 (UNLIMITED)' : `${p2} W`;
     }
 
     function onCpuDraftChange() {
@@ -1591,9 +1615,9 @@
     function resetCpuDraft() {
       document.getElementById('in-cpu-min').value = Math.min(3.5, maxTurboGhz);
       document.getElementById('in-cpu-max').value = Math.min(4.1, maxTurboGhz);
-      document.getElementById('in-cpu-uv').value = -75;
-      document.getElementById('in-cpu-pl1').value = 155;
-      document.getElementById('in-cpu-pl2').value = 155;
+      document.getElementById('in-cpu-uv').value = 0;
+      document.getElementById('in-cpu-pl1').value = 220;
+      document.getElementById('in-cpu-pl2').value = 220;
       document.getElementById('tog-autoboot').classList.remove('on');
       syncCpuUi();
       markDirty('已载入处理器默认参数（请点击【应用配置】生效，切换页面将自动恢复）');
@@ -1608,8 +1632,8 @@
         minGhz: parseFloat(document.getElementById('in-cpu-min').value),
         maxGhz: parseFloat(document.getElementById('in-cpu-max').value),
         uvMv: parseInt(document.getElementById('in-cpu-uv').value, 10),
-        pl1W: p1 >= 155 ? 0 : p1,
-        pl2W: p2 >= 155 ? 0 : p2,
+        pl1W: p1 >= 220 ? 0 : p1,
+        pl2W: p2 >= 220 ? 0 : p2,
         autoBoot: document.getElementById('tog-autoboot').classList.contains('on')
       });
     }

@@ -24,6 +24,8 @@ public sealed class NvmlGpuService : IDisposable
     private int _closedLoopClockCapMhz;
     private bool _directPowerSupported = true;
     private bool _nvApiReady;
+    private uint _pciDeviceId;
+    private uint _pciSubVendorId;
     private IntPtr _nvApiGpuHandle;
     private NvApiSetPstates20Delegate? _nvApiSetPstates20;
 
@@ -35,6 +37,9 @@ public sealed class NvmlGpuService : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvApiSetPstates20Delegate(IntPtr gpuHandle, IntPtr pstatesInfo);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetPciIdentifiersDelegate(IntPtr gpuHandle, out uint deviceId, out uint subSystemId, out uint revisionId, out uint extDeviceId);
 
     [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr NvApiQueryInterface(uint interfaceId);
@@ -83,6 +88,9 @@ public sealed class NvmlGpuService : IDisposable
 
     [DllImport(NvmlLib, EntryPoint = "nvmlDeviceGetPowerManagementLimitConstraints")]
     private static extern int NvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minLimitMw, out uint maxLimitMw);
+
+    [DllImport(NvmlLib, EntryPoint = "nvmlDeviceGetPowerManagementLimit")]
+    private static extern int NvmlDeviceGetPowerManagementLimit(IntPtr device, out uint limitMw);
 
     [DllImport(NvmlLib, EntryPoint = "nvmlDeviceGetEnforcedPowerLimit")]
     private static extern int NvmlDeviceGetEnforcedPowerLimit(IntPtr device, out uint limitMw);
@@ -171,13 +179,34 @@ public sealed class NvmlGpuService : IDisposable
             _driverVersion = ReadString((buf, len) => NvmlSystemGetDriverVersion(buf, len), "--");
             _vbios = ReadString((buf, len) => NvmlDeviceGetVbiosVersion(_device, buf, len), "--").ToUpperInvariant();
 
-            if (NvmlDeviceGetPowerManagementDefaultLimit(_device, out uint defMw) == 0)
+            if (NvmlDeviceGetPowerManagementDefaultLimit(_device, out uint defMw) == 0 && defMw > 0)
                 _defaultLimitW = Math.Round(defMw / 1000.0, 1);
 
-            if (NvmlDeviceGetPowerManagementLimitConstraints(_device, out uint minMw, out uint maxMw) == 0)
+            if (NvmlDeviceGetPowerManagementLimitConstraints(_device, out uint minMw, out uint maxMw) == 0 && maxMw > 0)
             {
                 _minLimitW = Math.Round(minMw / 1000.0, 1);
                 _maxLimitW = Math.Round(maxMw / 1000.0, 1);
+            }
+            else
+            {
+                // Many mobile / MXM VBIOSes (e.g. Clevo MXM GTX 1080 86.04.2A.00.2C) lock runtime power limit constraints in NVML
+                _directPowerSupported = false;
+            }
+
+            if ((_defaultLimitW <= 0 || _maxLimitW <= 0) &&
+                NvmlDeviceGetPowerManagementLimit(_device, out uint curLimitMw) == 0 && curLimitMw > 0)
+            {
+                double curW = Math.Round(curLimitMw / 1000.0, 1);
+                if (_defaultLimitW <= 0) _defaultLimitW = curW;
+                if (_maxLimitW <= 0) _maxLimitW = curW;
+            }
+
+            if ((_defaultLimitW <= 0 || _maxLimitW <= 0) &&
+                NvmlDeviceGetEnforcedPowerLimit(_device, out uint initEnfMw) == 0 && initEnfMw > 0)
+            {
+                double enfW = Math.Round(initEnfMw / 1000.0, 1);
+                if (_defaultLimitW <= 0) _defaultLimitW = enfW;
+                if (_maxLimitW <= 0) _maxLimitW = enfW;
             }
 
             if (NvmlDeviceGetMaxClockInfo(_device, 0, out uint maxCore) == 0)
@@ -189,8 +218,18 @@ public sealed class NvmlGpuService : IDisposable
             // Clear any leftover driver-level clock cap from previous sessions
             NvmlDeviceResetGpuLockedClocks(_device);
             TryInitializeNvApi();
+
+            // Multi-tier VBIOS / PCI ID / Architecture TGP fallback for locked Mobile & MXM GPUs where NVML omits limit queries
+            if (_maxLimitW <= 0 || _defaultLimitW <= 0)
+            {
+                var (estDefW, estMaxW) = EstimateMobileOrMxmVbiosTgpWatts(_name, _vbios, _pciDeviceId, _pciSubVendorId);
+                if (_defaultLimitW <= 0) _defaultLimitW = estDefW;
+                if (_maxLimitW <= 0) _maxLimitW = estMaxW;
+                if (_minLimitW <= 0) _minLimitW = Math.Round(estMaxW * 0.45, 0);
+            }
+
             _initialized = true;
-            FrostLogger.Info("GPU", $"Initialized NVIDIA GPU: '{_name}', Driver={_driverVersion}, VBIOS={_vbios}, Power={_minLimitW}/{_defaultLimitW}/{_maxLimitW}W, MaxClocks={_maxCoreMhz}/{_maxMemMhz}MHz, NvApiOcReady={_nvApiReady}");
+            FrostLogger.Info("GPU", $"Initialized NVIDIA GPU: '{_name}' (PCI=0x{_pciDeviceId:X4}, SubVendor=0x{_pciSubVendorId:X4}), Driver={_driverVersion}, VBIOS={_vbios}, Power={_minLimitW}/{_defaultLimitW}/{_maxLimitW}W, DirectPower={_directPowerSupported}, MaxClocks={_maxCoreMhz}/{_maxMemMhz}MHz, NvApiOcReady={_nvApiReady}");
             return true;
         }
         catch (Exception ex)
@@ -221,12 +260,22 @@ public sealed class NvmlGpuService : IDisposable
             gpu.TempC = temp;
 
         if (NvmlDeviceGetPowerUsage(_device, out uint pwrMw) == 0)
+        {
             gpu.PowerWatts = Math.Round(pwrMw / 1000.0, 1);
+            // Dynamically ratchet up MaxVbiosPowerLimitWatts if an unlocked/Prema MXM VBIOS draws higher real wattage under load
+            if (gpu.PowerWatts > _maxLimitW + 2.5 && gpu.PowerWatts <= 650.0)
+            {
+                _maxLimitW = Math.Ceiling(gpu.PowerWatts / 5.0) * 5.0;
+                gpu.MaxVbiosPowerLimitWatts = _maxLimitW;
+            }
+        }
 
-        if (NvmlDeviceGetEnforcedPowerLimit(_device, out uint enfMw) == 0)
+        if (NvmlDeviceGetEnforcedPowerLimit(_device, out uint enfMw) == 0 && enfMw > 0)
             gpu.EnforcedPowerLimitWatts = Math.Round(enfMw / 1000.0, 1);
         else
-            gpu.EnforcedPowerLimitWatts = gpu.DefaultPowerLimitWatts;
+            gpu.EnforcedPowerLimitWatts = config.GpuPowerLimitEnabled && config.GpuTargetPowerWatts > 30
+                ? config.GpuTargetPowerWatts
+                : (gpu.DefaultPowerLimitWatts > 0 ? gpu.DefaultPowerLimitWatts : gpu.MaxVbiosPowerLimitWatts);
 
         if (NvmlDeviceGetClockInfo(_device, 0, out uint coreClk) == 0)
             gpu.CoreClockMhz = (int)coreClk;
@@ -307,6 +356,18 @@ public sealed class NvmlGpuService : IDisposable
 
             _nvApiGpuHandle = handles[0];
             _nvApiSetPstates20 = Marshal.GetDelegateForFunctionPointer<NvApiSetPstates20Delegate>(pSet);
+
+            IntPtr pGetPci = NvApiQueryInterface(0x2DDFB66E);
+            if (pGetPci != IntPtr.Zero)
+            {
+                var pciFn = Marshal.GetDelegateForFunctionPointer<NvApiGetPciIdentifiersDelegate>(pGetPci);
+                if (pciFn(_nvApiGpuHandle, out uint devId, out uint subSysId, out _, out uint extDevId) == 0)
+                {
+                    _pciDeviceId = extDevId != 0 ? extDevId : ((devId >> 16) & 0xFFFFu);
+                    _pciSubVendorId = subSysId & 0xFFFFu;
+                }
+            }
+
             _nvApiReady = true;
         }
         catch
@@ -489,6 +550,89 @@ public sealed class NvmlGpuService : IDisposable
                 NvmlDeviceSetGpuLockedClocks(_device, 139, (uint)_closedLoopClockCapMhz);
             }
         }
+    }
+
+    private static (double defaultW, double maxW) EstimateMobileOrMxmVbiosTgpWatts(
+        string gpuName,
+        string vbios,
+        uint pciDevId,
+        uint subVendorId)
+    {
+        string n = gpuName.ToUpperInvariant();
+        string vb = vbios.ToUpperInvariant();
+        bool isClevo = subVendorId == 0x1558;
+        bool isMaxQ = n.Contains("MAX-Q", StringComparison.Ordinal);
+        bool isLaptop = isMaxQ || n.Contains("LAPTOP", StringComparison.Ordinal) || n.Contains("MOBILE", StringComparison.Ordinal) || isClevo ||
+                        pciDevId is 0x1BE0 or 0x1BA0 or 0x1BA1 or 0x1BA2 or 0x1BE1 or 0x1C20 or 0x1C60;
+
+        // Clevo MXM / Pascal 10-series
+        if (n.Contains("1080 TI", StringComparison.Ordinal)) return (250, 250);
+        if (n.Contains("1080", StringComparison.Ordinal) || pciDevId is 0x1BE0 or 0x1BA0)
+        {
+            if (isMaxQ || pciDevId == 0x1BA0) return (110, 110);
+            if (isClevo || vb.StartsWith("86.04.2A", StringComparison.Ordinal) || vb.StartsWith("86.04.53", StringComparison.Ordinal) || vb.StartsWith("86.04.6E", StringComparison.Ordinal))
+                return (190, 200); // Clevo P870DM2/DM3 & P775DM3/TM1 MXM 3.0b GTX 1080 (190W~200W)
+            return isLaptop ? (150, 165) : (180, 216);
+        }
+        if (n.Contains("1070", StringComparison.Ordinal) || pciDevId is 0x1BA1 or 0x1BE1 or 0x1BA2)
+        {
+            if (isMaxQ || pciDevId == 0x1BA2) return (90, 90);
+            if (isClevo || vb.StartsWith("86.04.56", StringComparison.Ordinal) || vb.StartsWith("86.04.2B", StringComparison.Ordinal))
+                return (125, 135);
+            return isLaptop ? (115, 125) : (150, 180);
+        }
+        if (n.Contains("1060", StringComparison.Ordinal))
+        {
+            if (isMaxQ) return (70, 70);
+            return isLaptop ? (80, isClevo ? 90 : 85) : (120, 140);
+        }
+        if (n.Contains("1050 TI", StringComparison.Ordinal)) return (75, 75);
+        if (n.Contains("1050", StringComparison.Ordinal)) return (65, 75);
+
+        // Maxwell 900M / MXM series
+        if (n.Contains("980M", StringComparison.Ordinal)) return isClevo ? (115, 125) : (100, 100);
+        if (n.Contains("980", StringComparison.Ordinal)) return isLaptop ? (180, 200) : (165, 195);
+        if (n.Contains("970M", StringComparison.Ordinal)) return isClevo ? (80, 85) : (75, 75);
+        if (n.Contains("965M", StringComparison.Ordinal)) return (60, 65);
+        if (n.Contains("960M", StringComparison.Ordinal)) return (50, 55);
+
+        // Turing 16 / 20-series
+        if (n.Contains("1660 TI", StringComparison.Ordinal)) return isLaptop ? (80, 90) : (120, 135);
+        if (n.Contains("1650", StringComparison.Ordinal)) return isLaptop ? (50, 60) : (75, 85);
+        if (n.Contains("2080 TI", StringComparison.Ordinal)) return (250, 280);
+        if (n.Contains("2080", StringComparison.Ordinal))
+        {
+            if (isMaxQ) return (90, 105);
+            return isLaptop ? (150, isClevo ? 200 : 165) : (215, 250);
+        }
+        if (n.Contains("2070", StringComparison.Ordinal))
+        {
+            if (isMaxQ) return (90, 95);
+            return isLaptop ? (115, 125) : (175, 215);
+        }
+        if (n.Contains("2060", StringComparison.Ordinal)) return isLaptop ? (90, 115) : (160, 180);
+
+        // Ampere 30-series
+        if (n.Contains("3080 TI", StringComparison.Ordinal)) return isLaptop ? (150, 175) : (350, 380);
+        if (n.Contains("3080", StringComparison.Ordinal)) return isLaptop ? (150, 165) : (320, 350);
+        if (n.Contains("3070 TI", StringComparison.Ordinal)) return isLaptop ? (125, 150) : (290, 310);
+        if (n.Contains("3070", StringComparison.Ordinal)) return isLaptop ? (125, 140) : (220, 240);
+        if (n.Contains("3060", StringComparison.Ordinal)) return isLaptop ? (115, 130) : (170, 185);
+        if (n.Contains("3050", StringComparison.Ordinal)) return isLaptop ? (75, 95) : (130, 140);
+
+        // Ada 40-series & Blackwell 50-series
+        if (n.Contains("5090", StringComparison.Ordinal)) return isLaptop ? (150, 175) : (575, 600);
+        if (n.Contains("5080", StringComparison.Ordinal)) return isLaptop ? (150, 175) : (360, 400);
+        if (n.Contains("5070 TI", StringComparison.Ordinal)) return isLaptop ? (125, 140) : (300, 330);
+        if (n.Contains("5070", StringComparison.Ordinal)) return isLaptop ? (100, 115) : (250, 275);
+        if (n.Contains("5060", StringComparison.Ordinal)) return isLaptop ? (100, 115) : (150, 165);
+        if (n.Contains("4090", StringComparison.Ordinal)) return isLaptop ? (150, 175) : (450, 480);
+        if (n.Contains("4080", StringComparison.Ordinal)) return isLaptop ? (150, 175) : (320, 350);
+        if (n.Contains("4070", StringComparison.Ordinal)) return isLaptop ? (115, 140) : (200, 220);
+        if (n.Contains("4060", StringComparison.Ordinal)) return isLaptop ? (115, 140) : (115, 130);
+        if (n.Contains("4050", StringComparison.Ordinal)) return (95, 115);
+
+        return (115, 135);
     }
 
     private static string ReadString(Func<byte[], uint, int> getter, string fallback)
