@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Management;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -58,13 +59,17 @@ public static class HardwareWorkerServer
         using var fans = new FanControlEngine();
         using var lighting = new KeyboardLightingService();
 
-        // Run hardware.Initialize() on a background task so NamedPipeServerStream starts listening immediately!
+        // Check via Win32 device handle WITHOUT triggering LibreHardwareMonitor.PawnIo.PawnIo's static constructor before silent install!
+        bool pawnAlreadyInstalled = PawnIoBootstrapper.IsDriverDevicePresent();
+
         var initDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool hwReady = false;
         _ = Task.Run(() =>
         {
             try
             {
+                PawnIoBootstrapper.EnsurePawnIoReady();
+
                 TelemetrySnapshot initSnap;
                 lock (state.Sync)
                 {
@@ -87,7 +92,7 @@ public static class HardwareWorkerServer
                     fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
                 }
                 hwReady = true;
-                LogWorker($"Init & first Ring-0 EC fan poll completed (HasDirectEc={fans.HasClevoWmi}).");
+                LogWorker($"Init & first PawnIO EC fan poll completed (HasDirectEc={fans.HasClevoWmi}).");
             }
             catch (Exception ex)
             {
@@ -100,8 +105,8 @@ public static class HardwareWorkerServer
             }
         });
 
-        // Wait up to 950ms for initial 640ms warm-up so Tick #1 starts with verified non-zero fan RPMs
-        await Task.WhenAny(initDone.Task, Task.Delay(950)).ConfigureAwait(false);
+        // Wait up to 950ms (or 4500ms on first-ever PawnIO silent install) so Tick #1 starts with verified non-zero fan RPMs
+        await Task.WhenAny(initDone.Task, Task.Delay(pawnAlreadyInstalled ? 950 : 4500)).ConfigureAwait(false);
 
         using var cts = new CancellationTokenSource();
 
@@ -525,32 +530,33 @@ public static class HardwareWorkerServer
         int selfPid = Environment.ProcessId;
         try
         {
-            foreach (Process p in Process.GetProcessesByName("FrostCore"))
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'FrostCore.exe'");
+            foreach (ManagementObject mo in searcher.Get())
             {
                 try
                 {
-                    if (p.Id == selfPid || (parentUiPid > 0 && p.Id == parentUiPid))
+                    int pid = Convert.ToInt32(mo["ProcessId"] ?? 0);
+                    if (pid <= 0 || pid == selfPid || (parentUiPid > 0 && pid == parentUiPid))
                         continue;
 
-                    // Only reap headless worker processes (MainWindowHandle == 0); never WaitForExit on kernel-hung zombies
-                    if (p.MainWindowHandle == IntPtr.Zero)
-                    {
-                        p.Kill();
-                    }
+                    string cmdLine = mo["CommandLine"]?.ToString() ?? "";
+                    // Strictly target ONLY headless --worker processes; NEVER touch a tray-hidden UI process (whose MainWindowHandle is also 0)!
+                    if (!cmdLine.Contains("--worker", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    using Process p = Process.GetProcessById(pid);
+                    p.Kill();
                 }
                 catch
                 {
                     // Ignore already-exited processes
                 }
-                finally
-                {
-                    p.Dispose();
-                }
             }
         }
         catch
         {
-            // Ignore enumeration errors
+            // Ignore WMI enumeration errors
         }
 
         try

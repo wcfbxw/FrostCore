@@ -6,8 +6,8 @@
 
 ## 1. 核心架构原则
 
-1. **前后端权限解耦（用户态 UI 与高权限 `--worker` 守护进程分离）**：
-   * **`FrostCore.exe --worker`（高权限无界面硬件守护引擎）**：唯一持有内核驱动句柄、MSR/EC 端口与 NVML/NVAPI 控制上下文的后台常驻进程。负责开机静默应用配置、持续巡检修复 SMM 睿频锁死、执行 `boot.lock` 60 秒崩溃熔断、驱动双风扇闭环平滑温控及 `90°C / 85°C` 高温紧急满转与退出归还 EC。
+1. **前后端权限解耦与微软 WHQL 签名驱动合规（彻底淘汰 `WinRing0`）**：
+   * **`FrostCore.exe --worker`（高权限无界面硬件守护引擎）**：唯一持有 `PawnIO` WHQL 签名驱动句柄、安全 EC/MSR 模块与 NVML/NVAPI 控制上下文的后台常驻进程。首次启动通过 `PawnIoBootstrapper` 自动校验签名并静默部署 `PawnIO.sys`，**全程零 `WinRing0`（`FrostCore.sys`）释放**，100% 兼容火绒 6.0「漏洞驱动拦截」、Microsoft Defender 易受攻击驱动黑名单及 Windows 11 内核隔离（HVCI）。
    * **`FrostCore.exe`（桌面 UI 与系统托盘，普通用户桌面会话）**：基于 `.NET 8 WPF + WebView2` 渲染高帧率极客暗黑界面，通过本地多客户端命名管道（`\\.\pipe\FrostCore_HardwareWorker_v5`）与后台守护进程异步通信，并采用全局 `Local\FrostCore_UI_ShowWindow_v6` 事件保证单实例唤醒与托盘秒开。
    * **免 UAC 双通道开机自启（`AutoStartManager`）**：通过 Windows 任务计划程序分别注册 `Highest` 权限后台守护任务（`FrostCore_Worker_AutoStart`）与当前桌面交互用户任务（`FrostCore_UI_AutoStart`），既避免开机弹出 UAC 提示框，又确保托盘图标稳定显示在用户交互桌面（`WinSta0\Default`）。
 2. **草稿态安全交互（Draft-until-Apply）**：
@@ -42,9 +42,9 @@
 
 ---
 
-### 2.3 蓝天 Ring-0 EC 双风扇温控引擎（`FanControlEngine`）
+### 2.3 蓝天 PawnIO WHQL 签名 EC 双风扇温控引擎（`FanControlEngine`）
 
-1. **礼貌式 `0x62 / 0x66` EC 端口仲裁**：
+1. **基于 `LpcAcpiEc` 签名模块的礼貌式 `0x62 / 0x66` EC 端口仲裁**：
    * 弃用容易在高频轮询下发生 COM/WMI 阻塞甚至永久返回 `0 RPM` 的 `root\WMI:CLEVO_GET` 风扇接口；
    * 弃用强行读取 `0x62` 排空 `OBF` 的做法（会截走内核 `acpi.sys` 正在读取的字节并触发系统日志 `ACPI Event 15` 乃至 EC 保护锁频）；
    * 采用 `WaitEcBusIdleForCommand()` 等待 `(status & 0x03) == 0` 总线完全空闲后再发送 `0x80` 读命令，稳态转速单次快速采样、仅在跳变超过阈值时二次确认，并将 `0x9E` 占空比回读校验节流至 `5.0s` 一次，使 EC 总线占用降低 90% 以上。

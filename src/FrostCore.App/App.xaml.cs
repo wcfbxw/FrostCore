@@ -42,7 +42,14 @@ public partial class App : System.Windows.Application
             }
 
             FrostLogger.Info("Startup", $"Starting FrostCore v{ver} elevated --worker daemon (parentPid={parentPid}, OS={Environment.OSVersion})");
-            await HardwareWorkerServer.RunHeadlessAsync(parentPid);
+            try
+            {
+                await HardwareWorkerServer.RunHeadlessAsync(parentPid);
+            }
+            catch (Exception ex)
+            {
+                FrostLogger.Error("WorkerFatal", "Fatal exception in --worker daemon", ex);
+            }
             Shutdown();
             return;
         }

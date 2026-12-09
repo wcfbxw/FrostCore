@@ -88,7 +88,8 @@ public static class PowerPlanController
         double maxGhz,
         double maxTurboGhz,
         double baseClockGhz = 3.10,
-        uint? eppOverride = null)
+        uint? eppOverride = null,
+        bool forceHardwareRefresh = false)
     {
         if (!TryGetActiveScheme(out Guid scheme))
             return false;
@@ -121,6 +122,14 @@ public static class PowerPlanController
         uint epp = eppOverride ?? (minGhz >= baseClockGhz - 0.05 || Math.Abs(maxGhz - minGhz) <= 0.15
             ? 0u
             : (minGhz <= 0.85 ? 50u : 15u));
+
+        if (forceHardwareRefresh)
+        {
+            // Nudge ProcThrottleMax 99 -> 100 so Windows intelppm.sys unconditionally re-commits IA32_HWP_REQUEST (0x774) across all cores
+            WriteBothAcDc(ref scheme, ref ProcThrottleMax, 99u);
+            WriteBothAcDc(ref scheme, ref ProcThrottleMax1, 99u);
+            PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+        }
 
         WriteBothAcDc(ref scheme, ref ProcThrottleMax, 100u);
         WriteBothAcDc(ref scheme, ref ProcThrottleMax1, 100u);

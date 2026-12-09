@@ -1,7 +1,6 @@
-using System.Reflection;
 using System.Text.Json;
 using FrostCore.Shared;
-using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.PawnIo;
 using Microsoft.Win32;
 
 namespace FrostCore.FanControl;
@@ -26,7 +25,8 @@ public sealed class FanControlEngine : IDisposable
     private bool _probeDumped;
     private bool _gpuUsesFan3;
 
-    // Fast pre-bound delegates into LibreHardwareMonitor's signed Ring0 driver
+    // Microsoft WHQL-signed PawnIO LPC ACPI EC interface (ports 0x62/0x66, zero WinRing0)
+    private LpcAcpiEc? _pawnEc;
     private Func<bool>? _isRing0Open;
     private Func<uint, byte>? _readPort;
     private Action<uint, byte>? _writePort;
@@ -79,7 +79,7 @@ public sealed class FanControlEngine : IDisposable
                 BoardModel = _boardModel,
                 BiosVersion = _biosVersion,
                 EcVersion = _ecVersion,
-                ProviderName = _hasDirectEc ? "Clevo Ring-0 EC" : "System Auto EC",
+                ProviderName = _hasDirectEc ? "Clevo PawnIO EC" : "System Auto EC",
                 CanControlFans = _hasDirectEc,
                 ControlModeText = _hasDirectEc ? "主板 EC 自动温控" : "系统默认温控"
             };
@@ -125,7 +125,7 @@ public sealed class FanControlEngine : IDisposable
             BoardModel = _boardModel,
             BiosVersion = _biosVersion,
             EcVersion = _ecVersion,
-            ProviderName = _hasDirectEc ? "Clevo Ring-0 EC" : "System Auto EC",
+            ProviderName = _hasDirectEc ? "Clevo PawnIO EC" : "System Auto EC",
             CanControlFans = _hasDirectEc
         };
 
@@ -636,22 +636,21 @@ public sealed class FanControlEngine : IDisposable
     private void BindRing0DirectEcIfAvailable()
     {
         if (!_isClevoBoard) return;
+        if (_hasDirectEc && _pawnEc is not null && PawnIo.IsInstalled) return;
 
         try
         {
-            Assembly lhmAsm = typeof(Computer).Assembly;
-            Type? ring0Type = lhmAsm.GetType("LibreHardwareMonitor.Hardware.Ring0");
-            if (ring0Type is null) return;
+            if (!PawnIo.IsInstalled)
+            {
+                _hasDirectEc = false;
+                return;
+            }
 
-            MethodInfo? isOpenMi = ring0Type.GetMethod("get_IsOpen", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            MethodInfo? readMi = ring0Type.GetMethod("ReadIoPort", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint)], null);
-            MethodInfo? writeMi = ring0Type.GetMethod("WriteIoPort", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint), typeof(byte)], null);
-
-            if (isOpenMi is null || readMi is null || writeMi is null) return;
-
-            _isRing0Open = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), isOpenMi);
-            _readPort = (Func<uint, byte>)Delegate.CreateDelegate(typeof(Func<uint, byte>), readMi);
-            _writePort = (Action<uint, byte>)Delegate.CreateDelegate(typeof(Action<uint, byte>), writeMi);
+            _pawnEc?.Close();
+            _pawnEc = new LpcAcpiEc();
+            _isRing0Open = static () => PawnIo.IsInstalled;
+            _readPort = port => _pawnEc.ReadPort((byte)port);
+            _writePort = (port, val) => _pawnEc.WritePort((byte)port, val);
 
             try
             {
@@ -662,10 +661,11 @@ public sealed class FanControlEngine : IDisposable
                 _globalEcMutex = null;
             }
 
-            _hasDirectEc = _isRing0Open();
+            _hasDirectEc = true;
         }
-        catch
+        catch (Exception ex)
         {
+            FrostLogger.Warn("FanEC", $"PawnIO LpcAcpiEc bind failed: {ex.Message}");
             _hasDirectEc = false;
         }
     }
@@ -741,7 +741,8 @@ public sealed class FanControlEngine : IDisposable
             {
                 var diag = new
                 {
-                    Provider = "Clevo Ring-0 Direct EC (0x62/0x66)",
+                    Provider = "Clevo PawnIO WHQL Direct EC (0x62/0x66)",
+                    PawnIoVersion = PawnIo.Version.ToString(),
                     Board = _boardModel,
                     Bios = _biosVersion,
                     Ec = _ecVersion,
@@ -1131,6 +1132,7 @@ public sealed class FanControlEngine : IDisposable
         {
             RestoreEcAutoControl();
         }
+        try { _pawnEc?.Close(); _pawnEc = null; } catch { }
         try { _globalEcMutex?.Dispose(); } catch { }
     }
 }
