@@ -52,6 +52,7 @@ public sealed class GpuTelemetry
     public bool Available { get; set; }
     public string Name { get; set; } = "No Discrete GPU";
     public string Vendor { get; set; } = "Unknown";
+    public string DriverVersion { get; set; } = "--";
     public string VbiosVersion { get; set; } = "--";
     public string BusInterface { get; set; } = "PCIe";
     public string PState { get; set; } = "P0";

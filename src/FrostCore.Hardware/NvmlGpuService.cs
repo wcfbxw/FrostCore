@@ -13,6 +13,7 @@ public sealed class NvmlGpuService : IDisposable
     private bool _initialized;
     private IntPtr _device;
     private string _name = "";
+    private string _driverVersion = "--";
     private string _vbios = "--";
     private double _defaultLimitW;
     private double _minLimitW;
@@ -64,6 +65,9 @@ public sealed class NvmlGpuService : IDisposable
 
     [DllImport(NvmlLib, EntryPoint = "nvmlDeviceGetName")]
     private static extern int NvmlDeviceGetName(IntPtr device, byte[] name, uint length);
+
+    [DllImport(NvmlLib, EntryPoint = "nvmlSystemGetDriverVersion")]
+    private static extern int NvmlSystemGetDriverVersion(byte[] version, uint length);
 
     [DllImport(NvmlLib, EntryPoint = "nvmlDeviceGetVbiosVersion")]
     private static extern int NvmlDeviceGetVbiosVersion(IntPtr device, byte[] version, uint length);
@@ -150,11 +154,21 @@ public sealed class NvmlGpuService : IDisposable
         try
         {
             EnsureResolver();
-            if (NvmlInit() != 0) return false;
-            if (NvmlDeviceGetHandleByIndex(0, out _device) != 0 || _device == IntPtr.Zero)
+            int initRc = NvmlInit();
+            if (initRc != 0)
+            {
+                FrostLogger.Warn("GPU", $"NvmlInit returned non-zero code {initRc} (no NVIDIA GPU or NVML unavailable).");
                 return false;
+            }
+            int devRc = NvmlDeviceGetHandleByIndex(0, out _device);
+            if (devRc != 0 || _device == IntPtr.Zero)
+            {
+                FrostLogger.Warn("GPU", $"NvmlDeviceGetHandleByIndex(0) failed with code {devRc}.");
+                return false;
+            }
 
             _name = ReadString((buf, len) => NvmlDeviceGetName(_device, buf, len), "NVIDIA GPU");
+            _driverVersion = ReadString((buf, len) => NvmlSystemGetDriverVersion(buf, len), "--");
             _vbios = ReadString((buf, len) => NvmlDeviceGetVbiosVersion(_device, buf, len), "--").ToUpperInvariant();
 
             if (NvmlDeviceGetPowerManagementDefaultLimit(_device, out uint defMw) == 0)
@@ -176,10 +190,12 @@ public sealed class NvmlGpuService : IDisposable
             NvmlDeviceResetGpuLockedClocks(_device);
             TryInitializeNvApi();
             _initialized = true;
+            FrostLogger.Info("GPU", $"Initialized NVIDIA GPU: '{_name}', Driver={_driverVersion}, VBIOS={_vbios}, Power={_minLimitW}/{_defaultLimitW}/{_maxLimitW}W, MaxClocks={_maxCoreMhz}/{_maxMemMhz}MHz, NvApiOcReady={_nvApiReady}");
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            FrostLogger.Warn("GPU", $"NVML initialization exception: {ex.Message}");
             return false;
         }
     }
@@ -192,6 +208,7 @@ public sealed class NvmlGpuService : IDisposable
         gpu.Available = true;
         gpu.Vendor = "NVIDIA";
         gpu.Name = _name;
+        gpu.DriverVersion = _driverVersion;
         gpu.VbiosVersion = _vbios;
         gpu.DefaultPowerLimitWatts = _defaultLimitW;
         gpu.MinPowerLimitWatts = _minLimitW;
@@ -364,8 +381,12 @@ public sealed class NvmlGpuService : IDisposable
         if (cfg.GpuTempLimitEnabled) parts.Add($"温度墙 {cfg.GpuTargetTempC}°C");
 
         if (parts.Count == 0)
+        {
+            FrostLogger.Info("GPU", "ApplyGpuTuning: all items unchecked -> restored stock clocks and power limit.");
             return (true, "显卡配置已应用：已恢复出厂默认状态 (+0MHz · 默认最高功耗)");
+        }
 
+        FrostLogger.Info("GPU", $"ApplyGpuTuning: [{string.Join(", ", parts)}] -> nvapiOcOk={ocOk}, pwrOk={pwrOk}, directPowerSupported={_directPowerSupported}");
         return (ocOk || pwrOk, $"已应用勾选显卡配置：{string.Join(" · ", parts)}");
     }
 
@@ -389,6 +410,7 @@ public sealed class NvmlGpuService : IDisposable
             NvmlDeviceSetPowerManagementLimit(_device, (uint)(_defaultLimitW * 1000));
         _closedLoopClockCapMhz = _maxCoreMhz > 0 ? _maxCoreMhz : 1911;
         _directPowerSupported = true;
+        FrostLogger.Info("GPU", $"ResetGpuDefaults: restored +0/+0 MHz and default power limit ({_defaultLimitW:F0}W).");
 
         return (true, $"显卡已全部恢复出厂默认 (核心/显存 +0 MHz · 功耗上限 {_defaultLimitW:F0} W)");
     }
@@ -417,6 +439,7 @@ public sealed class NvmlGpuService : IDisposable
 
         // Fallback to closed-loop clock capping on locked laptop VBIOS
         _directPowerSupported = false;
+        FrostLogger.Info("GPU", $"NVML SetPowerManagementLimit({targetWatts:F0}W) returned rc={rc}; activated closed-loop clock capping.");
         return (true, $"当前 VBIOS 锁定直接改瓦数，已自动启用闭环动态锁频限功 (目标 {targetWatts:F0} W)");
     }
 
@@ -451,14 +474,20 @@ public sealed class NvmlGpuService : IDisposable
         {
             _closedLoopClockCapMhz = Math.Max(900, _closedLoopClockCapMhz - 45);
             NvmlDeviceSetGpuLockedClocks(_device, 139, (uint)_closedLoopClockCapMhz);
+            FrostLogger.Info("GPU", $"Closed-loop cap engaged: maxClk={_closedLoopClockCapMhz}MHz (temp={gpu.TempC}C/{config.GpuTargetTempC}C, pwr={gpu.PowerWatts:F1}W/{config.GpuTargetPowerWatts:F0}W)");
         }
         else if (underBudget && _closedLoopClockCapMhz < maxAllowed)
         {
             _closedLoopClockCapMhz = Math.Min(maxAllowed, _closedLoopClockCapMhz + 30);
             if (_closedLoopClockCapMhz >= maxAllowed)
+            {
                 NvmlDeviceResetGpuLockedClocks(_device);
+                FrostLogger.Info("GPU", $"Closed-loop cap fully unlocked back to max boost ({maxAllowed}MHz, temp={gpu.TempC}C).");
+            }
             else
+            {
                 NvmlDeviceSetGpuLockedClocks(_device, 139, (uint)_closedLoopClockCapMhz);
+            }
         }
     }
 

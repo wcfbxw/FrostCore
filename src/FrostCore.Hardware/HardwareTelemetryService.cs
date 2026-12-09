@@ -114,14 +114,16 @@ public sealed class HardwareTelemetryService : IDisposable
         {
             _computer.Open();
         }
-        catch
+        catch (Exception ex)
         {
             // Continues gracefully with GetSystemTimes + NVML + Win32 fallbacks
+            FrostLogger.Warn("CPU", $"LibreHardwareMonitor Computer.Open() encountered error: {ex.Message}");
         }
 
         BindRing0CpuRegAccess();
         _ = ReadWin32CpuLoadPercent();
         RefreshPersistedOffsetAndPlFromSystem();
+        FrostLogger.Info("CPU", $"Initialized HardwareTelemetryService: CPU='{_cpuName}' [{_archTag}], {_physicalCores}C/{_logicalCores}T, Base={_baseClockGhz:F2}GHz, MaxTurbo={_maxTurboGhz:F2}GHz, Elevated={_isElevated}, Ring0Msr={_readCpuReg is not null}");
     }
 
     public TelemetrySnapshot CaptureSnapshot(FrostCoreConfig config)
@@ -233,9 +235,10 @@ public sealed class HardwareTelemetryService : IDisposable
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Fall through to OS performance counters
+            FrostLogger.WarnThrottled("lhm_update_err", TimeSpan.FromMinutes(1), "CPU", $"Hardware sensor update warning: {ex.Message}");
         }
 
         if (totalLoad is null)
@@ -370,6 +373,7 @@ public sealed class HardwareTelemetryService : IDisposable
                 ? $"频率区间 ({minGhz:F2}~{maxGhz:F2} GHz) 已实时生效" + (_isElevated ? "" : "（修改底层电压需以管理员权限启动）")
                 : "写入系统电源策略失败";
 
+        FrostLogger.Info("CPU", $"ApplyCpuTuning: window={minGhz:F2}~{maxGhz:F2}GHz, uv={voltageOffsetMv}mV, pl1={pl1W}W, pl2={pl2W}W -> freqOk={freqOk}, uvApplied={uvApplied}");
         return (freqOk, msg);
     }
 
@@ -765,7 +769,11 @@ public sealed class HardwareTelemetryService : IDisposable
                 }
             }
 
-            if (repairedThisPass) _freqRepairCount++;
+            if (repairedThisPass)
+            {
+                _freqRepairCount++;
+                FrostLogger.Warn("CPU", $"SMM/ACPI frequency cap auto-repaired (#{_freqRepairCount}): TurboDisabledBit38={turboWasDisabledBit38}, HWP_0x774=0x{hwpBeforeEax:X8}->0x{hwpAfterEax:X8} (target {minGhz:F2}~{maxGhz:F2}GHz, temp={currentTempC:F1}C)");
+            }
 
             if (!_freqDiagDumped || repairedThisPass)
             {
@@ -790,9 +798,10 @@ public sealed class HardwareTelemetryService : IDisposable
                     JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Isolated from telemetry loop
+            FrostLogger.WarnThrottled("cpu_freq_guard_err", TimeSpan.FromMinutes(2), "CPU", $"EnforceUserCpuFrequencyGuard error: {ex.Message}");
         }
     }
 

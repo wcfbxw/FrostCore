@@ -1,4 +1,6 @@
+using System.Reflection;
 using System.Threading;
+using FrostCore.Shared;
 
 namespace FrostCore.App;
 
@@ -9,19 +11,28 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(System.Windows.StartupEventArgs e)
     {
-        string logFile = System.IO.Path.Combine(FrostCore.Shared.ConfigStore.DataDirectory, "runtime.log");
+        bool isWorker = e.Args.Any(a => string.Equals(a, "--worker", StringComparison.OrdinalIgnoreCase));
+        FrostLogger.SetProcessRole(isWorker ? "Worker" : "UI");
+
         DispatcherUnhandledException += (_, args) =>
         {
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] DispatcherEx: {args.Exception}\r\n");
+            FrostLogger.Error("UnhandledUI", "WPF DispatcherUnhandledException", args.Exception);
             args.Handled = true;
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] DomainEx: {args.ExceptionObject}\r\n");
+            FrostLogger.Error("UnhandledDomain", $"AppDomain UnhandledException (IsTerminating={args.IsTerminating}): {args.ExceptionObject}", args.ExceptionObject as Exception);
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            FrostLogger.Error("UnobservedTask", "TaskScheduler UnobservedTaskException", args.Exception);
+            args.SetObserved();
         };
 
+        string ver = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.1";
+
         // Headless elevated hardware guardian worker mode (no UI / no WebView2)
-        if (e.Args.Any(a => string.Equals(a, "--worker", StringComparison.OrdinalIgnoreCase)))
+        if (isWorker)
         {
             int parentPid = 0;
             for (int i = 0; i < e.Args.Length - 1; i++)
@@ -30,7 +41,7 @@ public partial class App : System.Windows.Application
                     _ = int.TryParse(e.Args[i + 1], out parentPid);
             }
 
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] Starting elevated --worker daemon (parentPid={parentPid})\r\n");
+            FrostLogger.Info("Startup", $"Starting FrostCore v{ver} elevated --worker daemon (parentPid={parentPid}, OS={Environment.OSVersion})");
             await HardwareWorkerServer.RunHeadlessAsync(parentPid);
             Shutdown();
             return;
@@ -44,6 +55,7 @@ public partial class App : System.Windows.Application
             {
                 using var evt = EventWaitHandle.OpenExisting(ShowWindowEventName);
                 evt.Set();
+                FrostLogger.Info("Startup", "Secondary UI launch detected; signaled existing instance to restore from tray.");
             }
             catch
             {
@@ -55,6 +67,7 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
         bool isAutoStart = e.Args.Any(a => string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase));
+        FrostLogger.Info("Startup", $"Starting FrostCore v{ver} UI (autoStart={isAutoStart}, OS={Environment.OSVersion})");
         var win = new MainWindow(isAutoStart);
         MainWindow = win;
         win.Show();

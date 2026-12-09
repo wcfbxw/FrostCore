@@ -67,17 +67,18 @@
   * 支持键盘随 CPU/GPU 实时温度在冰蓝 → 暖橙 → 警示红之间平滑渐变；
   * 基于 Win32 `GetLastInputInfo` 实现键鼠闲置超时自动熄灯（无全局键盘钩子，不触发任何游戏反作弊），触碰键鼠瞬间唤醒恢复。
 
-### 6. 🛡️ 06 系统设置 —— 草稿态防误触、免 UAC 自启与 `boot.lock` 崩溃熔断
+### 6. 🛡️ 06 系统设置 —— 草稿态防误触、免 UAC 自启、崩溃熔断与一键诊断包导出
 * **全局“点应用才生效、切页自动回滚”交互**：所有参数页修改后均处于草稿预览态，仅在点击“应用”后才真正下发硬件并持久化；未点击应用直接切换到其他页面会自动回滚为上次已保存配置。
 * **免 UAC 双通道开机静默自启**：通过 Windows 任务计划程序分别注册高权限后台守护任务（`FrostCore_Worker_AutoStart`）与用户桌面托盘界面任务（`FrostCore_UI_AutoStart`），开机零弹窗静默驻留系统托盘（单击托盘图标秒开主界面，支持资源管理器重启自动重建图标）。
 * **`boot.lock` 60 秒防蓝屏死循环熔断（Anti-Brick Crash Guard）**：开机应用降压/超频前自动写入 `boot.lock` 哨兵文件，稳定运行满 60 秒后自动清除；若参数过激导致启动瞬间蓝屏重启，下次开机自动熔断跳过高风险参数并恢复安全默认值。
+* **滚动排障日志与一键脱敏诊断包导出**：内置总上限 `< 3 MB` 的跨进程滚动日志（`%LOCALAPPDATA%\FrostCore\logs\frostcore.log`），在 `06 系统设置` 或托盘右键菜单点击 **「导出诊断日志包」** 即可一键生成包含系统/显卡驱动版本、EC 探测快照与运行日志的 `.zip` 压缩包（自动脱敏隐藏 Windows 用户名与主机名，便于安全提交 Issue 排查）。
 
 ---
 
 ## 🚀 快速开始
 
 ### 方式一：下载免安装便携版（推荐）
-1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.0-win-x64.zip` 并解压到任意英文或常规目录。
+1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.1-win-x64.zip` 并解压到任意英文或常规目录。
 2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0) 与 Windows 10/11 自带的 **Microsoft Edge WebView2 Runtime**。
 3. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
 

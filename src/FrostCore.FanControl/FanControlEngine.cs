@@ -70,6 +70,7 @@ public sealed class FanControlEngine : IDisposable
 
         ProbeBoardAndFirmware();
         BindRing0DirectEcIfAvailable();
+        FrostLogger.Info("FanEC", $"Initialized FanControlEngine: Board='{_boardModel}', BIOS={_biosVersion}, EC={_ecVersion}, IsClevo={_isClevoBoard}, HasDirectRing0Ec={_hasDirectEc}, GpuUsesFan3={_gpuUsesFan3}");
 
         lock (_snapshotLock)
         {
@@ -131,11 +132,14 @@ public sealed class FanControlEngine : IDisposable
         // Hardware Safety Law #1: >=90C CPU or >=85C GPU forces 100% emergency cooling
         if (cpuTempC >= 90.0 || gpuTempC >= 85.0)
         {
+            if (!_emergencyActive)
+                FrostLogger.Warn("FanEC", $"EMERGENCY 100% COOLING ACTIVATED (CPU={cpuTempC:F1}C, GPU={gpuTempC:F1}C)!");
             _emergencyActive = true;
         }
         else if (_emergencyActive && cpuTempC <= 82.0 && gpuTempC <= 78.0)
         {
             _emergencyActive = false;
+            FrostLogger.Info("FanEC", $"Emergency cooling cleared (CPU={cpuTempC:F1}C, GPU={gpuTempC:F1}C); resuming normal control.");
         }
 
         next.MaxCoolActive = _maxCoolActive;
@@ -208,6 +212,8 @@ public sealed class FanControlEngine : IDisposable
             bool gpuDrifted = !gpuAtFloor && _lastAppliedGpuDutyPct > 0 && next.GpuFanDutyPercent > 0 && Math.Abs(next.GpuFanDutyPercent - _lastAppliedGpuDutyPct) >= 7;
             if (cpuDrifted || gpuDrifted)
             {
+                FrostLogger.WarnThrottled("ec_duty_drift", TimeSpan.FromMinutes(1), "FanEC",
+                    $"EC PWM duty drift detected (target={_lastAppliedCpuDutyPct}/{_lastAppliedGpuDutyPct}%, read={next.CpuFanDutyPercent}/{next.GpuFanDutyPercent}%); re-asserting.");
                 ApplyIndependentEcFanDuties(_lastAppliedCpuDutyPct, _lastAppliedGpuDutyPct, forceWrite: true);
                 if (!cpuAtFloor) next.CpuFanDutyPercent = _lastAppliedCpuDutyPct;
                 if (!gpuAtFloor) next.GpuFanDutyPercent = _lastAppliedGpuDutyPct;
@@ -378,6 +384,7 @@ public sealed class FanControlEngine : IDisposable
         if (enabled)
         {
             bool ok = ApplyIndependentEcFanDuties(100, 100, forceWrite: true);
+            FrostLogger.Info("FanEC", $"SetMaxCool(true) -> ok={ok}");
             lock (_snapshotLock)
             {
                 _cachedSnapshot.MaxCoolActive = true;
@@ -486,6 +493,7 @@ public sealed class FanControlEngine : IDisposable
             return (false, "双风扇曲线已保存；需授予管理员权限方可接管 EC 风扇调速");
 
         ApplyIndependentEcFanDuties(cPct, gPct, forceWrite: true);
+        FrostLogger.Info("FanEC", $"ApplyCustomCurve: cpu=[{string.Join(",", cfg.FanCurveDuties)}], gpu=[{string.Join(",", cfg.GpuFanCurveDuties)}], offsets={cfg.CpuFanOffsetPercent}/{cfg.GpuFanOffsetPercent}% -> immediate={cPct}/{gPct}%");
         lock (_snapshotLock)
         {
             _cachedSnapshot.MaxCoolActive = false;
@@ -1010,6 +1018,7 @@ public sealed class FanControlEngine : IDisposable
         _stabilizedGpuDuty = -1;
         _lastAppliedCpuDutyPct = -1;
         _lastAppliedGpuDutyPct = -1;
+        FrostLogger.Info("FanEC", "Restored motherboard EC automatic fan control.");
     }
 
     /// <summary>

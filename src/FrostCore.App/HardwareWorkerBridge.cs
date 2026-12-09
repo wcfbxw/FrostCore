@@ -22,14 +22,12 @@ public static class HardwareWorkerServer
     public const string PipeName = "FrostCore_HardwareWorker_v5";
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
-    private static void LogWorker(string msg)
+    private static void LogWorker(string msg, Exception? ex = null)
     {
-        try
-        {
-            string logFile = Path.Combine(ConfigStore.DataDirectory, "runtime.log");
-            File.AppendAllText(logFile, $"[{DateTime.Now:O}] [Worker] {msg}\r\n");
-        }
-        catch { }
+        if (ex is not null)
+            FrostLogger.Error("WorkerIPC", msg, ex);
+        else
+            FrostLogger.Info("WorkerIPC", msg);
     }
 
     private sealed class WorkerSharedState
@@ -93,7 +91,7 @@ public static class HardwareWorkerServer
             }
             catch (Exception ex)
             {
-                LogWorker($"Init error: {ex.Message}");
+                LogWorker("Init error during hardware/EC warm-up", ex);
                 hwReady = true;
             }
             finally
@@ -210,9 +208,10 @@ public static class HardwareWorkerServer
                 fans.PollHardwareAndControl(cpuT, gpuT, cfgSnap);
                 lighting.Tick(Math.Max(cpuT, gpuT), onAc, cfgSnap);
             }
-            catch
+            catch (Exception ex)
             {
                 // Isolated from IPC threads
+                FrostLogger.ErrorThrottled("worker_ec_poll", TimeSpan.FromMinutes(1), "WorkerLoop", "Error in background 500ms EC/telemetry poll", ex);
             }
             finally
             {
@@ -489,6 +488,7 @@ public static class HardwareWorkerServer
                     string userId = req?["userId"]?.GetValue<string>() ?? "";
                     var (ok, message) = AutoStartManager.SetEnabled(en, exePath, userId);
                     bool registered = AutoStartManager.IsRegistered();
+                    LogWorker($"setAutoStart(enabled={en}) -> ok={ok}, registered={registered}, msg={message}");
                     return JsonSerializer.Serialize(new { ok, registered, message });
                 }
 
@@ -500,6 +500,7 @@ public static class HardwareWorkerServer
 
                 case "shutdown":
                 {
+                    LogWorker("Shutdown command received; restoring EC auto control and exiting worker.");
                     _ = Task.Run(() =>
                     {
                         try { fans.RestoreEcAutoControl(); } catch { }
@@ -514,6 +515,7 @@ public static class HardwareWorkerServer
         }
         catch (Exception ex)
         {
+            LogWorker("HandleCommand exception", ex);
             return JsonSerializer.Serialize(new { ok = false, message = ex.Message });
         }
     }

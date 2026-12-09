@@ -997,13 +997,17 @@
               <div class="well mono stack" style="padding:13px 14px;gap:7px;font-size:11.5px">
                 <div class="row-between"><span style="color:var(--ink-low)">硬件守护权限</span><span id="set-elev-txt" style="color:var(--mint)">Ring-0 已激活</span></div>
                 <div class="row-between"><span style="color:var(--ink-low)">60秒防砖熔断器</span><span id="set-guard-txt" style="color:var(--mint)">BOOT.LOCK ARMED</span></div>
+                <div class="row-between"><span style="color:var(--ink-low)">运行排障日志</span><span style="color:var(--cryo)">滚动记录 (上限 3MB · 导出自动脱敏)</span></div>
                 <div class="row-between"><span style="color:var(--ink-low)">硬件安全铁律</span><span style="color:var(--cryo)">≥90°C/85°C 满速 · 退出归还 EC</span></div>
-                <div class="row-between" style="gap:12px"><span style="color:var(--ink-low);flex-shrink:0">本地配置路径</span><span id="set-cfg-path" style="color:var(--ink-mid);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">--</span></div>
+                <div class="row-between" style="gap:12px"><span style="color:var(--ink-low);flex-shrink:0">本地数据目录</span><span id="set-cfg-path" style="color:var(--ink-mid);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">--</span></div>
               </div>
             </div>
 
             <div class="row-between" style="border-top:1px solid var(--hairline);padding-top:12px;gap:10px;flex-wrap:wrap">
-              <button class="btn-ghost" onclick="postCmd({cmd:'openConfigDir'})">打开本地配置目录</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn-ghost" onclick="postCmd({cmd:'openConfigDir'})">打开日志目录</button>
+                <button class="btn-ghost" style="border-color:rgba(124,231,255,0.35);color:var(--cryo)" onclick="postCmd({cmd:'exportDiagnostics'})" title="打包运行日志、系统/显卡驱动版本、EC探测快照并自动隐藏系统用户名">导出诊断日志包</button>
+              </div>
               <div style="display:flex;gap:8px">
                 <button class="btn-ghost" onclick="resetSettingsDraft()">恢复默认</button>
                 <button id="btn-apply-settings" class="btn-primary" onclick="submitSystemSettings()">应用配置</button>

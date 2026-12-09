@@ -84,9 +84,10 @@ public static class ConfigStore
                 return JsonSerializer.Deserialize<FrostCoreConfig>(json, JsonOpts) ?? new FrostCoreConfig();
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Fall back to safe defaults on corrupt file
+            FrostLogger.Warn("Config", $"Failed to load config.json; falling back to safe defaults: {ex.Message}");
         }
         return new FrostCoreConfig();
     }
@@ -116,6 +117,7 @@ public sealed class CrashGuardManager
             cfg.AutoApplyOnBoot = false;
             ConfigStore.Save(cfg);
             TryClearLock();
+            FrostLogger.Warn("CrashGuard", "BOOT.LOCK TRIPPED! Previous session failed to complete 60s stability window; AutoApplyOnBoot disabled and safe defaults restored.");
             return false;
         }
 
@@ -126,11 +128,13 @@ public sealed class CrashGuardManager
 
         IsVerified = false;
         File.WriteAllText(ConfigStore.BootLockPath, DateTimeOffset.UtcNow.ToString("O"));
+        FrostLogger.Info("CrashGuard", "Armed 60s boot.lock crash guard for AutoApplyOnBoot.");
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
             TryClearLock();
             IsVerified = true;
+            FrostLogger.Info("CrashGuard", "60s boot stability window passed; boot.lock cleared.");
         });
         return true;
     }

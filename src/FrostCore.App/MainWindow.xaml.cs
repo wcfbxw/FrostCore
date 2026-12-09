@@ -119,10 +119,9 @@ public partial class MainWindow : Window
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
-        string logFile = System.IO.Path.Combine(ConfigStore.DataDirectory, "runtime.log");
         try
         {
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] UI OnWindowLoaded start\r\n");
+            FrostLogger.Info("UI", "OnWindowLoaded start");
             InitializeSystemTray();
 
             // 1. Initialize WebView2 in normal Medium-Integrity user context (with automatic fallback if an orphaned browser holds cache lock 0x800700AA)
@@ -132,13 +131,14 @@ public partial class MainWindow : Window
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
                 await WebView.EnsureCoreWebView2Async(env);
             }
-            catch (COMException)
+            catch (COMException ex)
             {
+                FrostLogger.Warn("WebView2", $"Primary cache folder busy (0x{ex.HResult:X8}); switching to per-session cache.");
                 string fallbackFolder = System.IO.Path.Combine(ConfigStore.DataDirectory, $"WebView2Cache_Session_{Environment.ProcessId}");
                 var env2 = await CoreWebView2Environment.CreateAsync(null, fallbackFolder);
                 await WebView.EnsureCoreWebView2Async(env2);
             }
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] WebView2 initialized cleanly\r\n");
+            FrostLogger.Info("WebView2", $"WebView2 initialized cleanly (BrowserVersion={WebView.CoreWebView2.Environment.BrowserVersionString})");
 
             WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             WebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
@@ -152,7 +152,7 @@ public partial class MainWindow : Window
 
             // 2. Connect or spawn elevated headless hardware guardian worker BEFORE initial page push
             bool workerOk = await _worker.TryConnectOrSpawnAsync(promptElevationIfNeeded: true);
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] HardwareWorker connected={workerOk}\r\n");
+            FrostLogger.Info("UI", $"HardwareWorker connected={workerOk}");
 
             if (workerOk)
             {
@@ -171,7 +171,7 @@ public partial class MainWindow : Window
 
             WebView.CoreWebView2.NavigationCompleted += async (_, navArgs) =>
             {
-                System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] NavigationCompleted Success={navArgs.IsSuccess}\r\n");
+                FrostLogger.Info("WebView2", $"NavigationCompleted Success={navArgs.IsSuccess}");
                 _webReady = true;
                 await PushTickAsync();
             };
@@ -214,7 +214,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] OnWindowLoaded ERROR: {ex}\r\n");
+            FrostLogger.Error("UI", "OnWindowLoaded fatal error", ex);
         }
     }
 
@@ -283,8 +283,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            string logFile = System.IO.Path.Combine(ConfigStore.DataDirectory, "runtime.log");
-            System.IO.File.AppendAllText(logFile, $"[{DateTime.Now:O}] PushTick ERROR: {ex.Message}\r\n");
+            FrostLogger.ErrorThrottled("ui_pushtick", TimeSpan.FromMinutes(1), "UI", "PushTickAsync error", ex);
         }
         finally
         {
@@ -673,7 +672,13 @@ public partial class MainWindow : Window
                         FileName = ConfigStore.DataDirectory,
                         UseShellExecute = true
                     });
-                    SendToast(true, $"已打开配置目录: {ConfigStore.DataDirectory}");
+                    SendToast(true, $"已打开配置与日志目录: {ConfigStore.DataDirectory}");
+                    break;
+                }
+
+                case "exportDiagnostics":
+                {
+                    ExportDiagnosticBundleInteractive();
                     break;
                 }
 
@@ -714,6 +719,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            FrostLogger.Error("UI", "OnWebMessageReceived error", ex);
             SendToast(false, $"操作异常: {ex.Message}");
         }
     }
@@ -863,15 +869,25 @@ public partial class MainWindow : Window
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开 FrostCore 冰核主控台", null, (_, _) => Dispatcher.Invoke(RestoreFromSystemTray));
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("情景：静音省电 (3.4G)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("eco")));
-        menu.Items.Add("情景：冰核均衡 (3.5~4.1G)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("frost")));
-        menu.Items.Add("情景：极速释放 (满睿频)", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("apex")));
+        menu.Items.Add("风道：静音模式", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("eco")));
+        menu.Items.Add("风道：冰核均衡", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("frost")));
+        menu.Items.Add("风道：极速散热", null, (_, _) => Dispatcher.Invoke(async () => await ApplyPresetModeAsync("apex")));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("开关一键强冷 (100% 风扇)", null, (_, _) => Dispatcher.Invoke(async () =>
         {
             bool next = !(_latestSnapshot?.Fans.MaxCoolActive ?? false);
             if (_worker.IsConnected) await _worker.SendAsync(new { op = "maxCool", enabled = next });
             await PushTickAsync();
+        }));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("导出诊断日志包 (.zip)", null, (_, _) => Dispatcher.Invoke(ExportDiagnosticBundleInteractive));
+        menu.Items.Add("打开配置与日志目录", null, (_, _) => Dispatcher.Invoke(() =>
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = ConfigStore.DataDirectory,
+                UseShellExecute = true
+            });
         }));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("彻底退出 (自动归还主板 EC)", null, (_, _) => Dispatcher.Invoke(async () => await QuitApplicationCleanlyAsync()));
@@ -953,6 +969,81 @@ public partial class MainWindow : Window
     {
         using var icoMs = CreatePrecisionIconStream();
         return new System.Drawing.Icon(icoMs);
+    }
+
+    private void ExportDiagnosticBundleInteractive()
+    {
+        try
+        {
+            string defaultDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (string.IsNullOrWhiteSpace(defaultDir) || !System.IO.Directory.Exists(defaultDir))
+                defaultDir = ConfigStore.DataDirectory;
+
+            using var dlg = new Forms.SaveFileDialog
+            {
+                Title = "导出 FrostCore 冰核诊断日志压缩包（自动脱敏系统用户名）",
+                Filter = "ZIP 诊断压缩包 (*.zip)|*.zip",
+                InitialDirectory = defaultDir,
+                FileName = $"FrostCore-Diag-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
+                OverwritePrompt = true
+            };
+
+            if (dlg.ShowDialog() != Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                return;
+
+            string osDesc = ReadWindowsOsDescription();
+            string wv2Ver = "Unknown";
+            try { wv2Ver = CoreWebView2Environment.GetAvailableBrowserVersionString(); } catch { }
+
+            DiagnosticBundleExporter.ExportToZip(
+                dlg.FileName,
+                _config,
+                _latestSnapshot,
+                _worker.IsConnected,
+                osDesc,
+                wv2Ver);
+
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{dlg.FileName}\"",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+
+            SendToast(true, $"诊断日志包已导出（已自动脱敏用户名，可直接发送排查）");
+        }
+        catch (Exception ex)
+        {
+            FrostLogger.Error("DiagExport", "Failed to export diagnostic bundle", ex);
+            SendToast(false, $"导出诊断包失败: {ex.Message}");
+        }
+    }
+
+    private static string ReadWindowsOsDescription()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            if (key is not null)
+            {
+                string prod = key.GetValue("ProductName")?.ToString() ?? "Windows";
+                string disp = key.GetValue("DisplayVersion")?.ToString() ?? "";
+                string build = key.GetValue("CurrentBuild")?.ToString() ?? "";
+                string ubr = key.GetValue("UBR")?.ToString() ?? "";
+                if (int.TryParse(build, out int bNum) && bNum >= 22000 && prod.Contains("Windows 10", StringComparison.OrdinalIgnoreCase))
+                {
+                    prod = prod.Replace("Windows 10", "Windows 11", StringComparison.OrdinalIgnoreCase);
+                }
+                string buildFull = string.IsNullOrEmpty(ubr) ? build : $"{build}.{ubr}";
+                return $"{prod} {disp} (Build {buildFull})".Trim();
+            }
+        }
+        catch { }
+        return Environment.OSVersion.ToString();
     }
 
     private void SendToast(bool ok, string message)
