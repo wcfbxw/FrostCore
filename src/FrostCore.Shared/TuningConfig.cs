@@ -16,9 +16,9 @@ public sealed class FrostCoreConfig
     public bool AutoStartWithWindows { get; set; } = false;
     public bool StartMinimizedToTray { get; set; } = true;
 
-    // CPU Settings
-    public double AcMinFreqGhz { get; set; } = 3.50;
-    public double AcMaxFreqGhz { get; set; } = 4.10;
+    // CPU Settings (0 = follow live system frequency window until user explicitly applies custom bounds)
+    public double AcMinFreqGhz { get; set; } = 0;
+    public double AcMaxFreqGhz { get; set; } = 0;
     public int CpuVoltageOffsetMv { get; set; } = 0;
     public double CpuPl1Watts { get; set; } = 0; // 0 = Unlimited
     public double CpuPl2Watts { get; set; } = 0; // 0 = Unlimited

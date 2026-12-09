@@ -301,19 +301,25 @@ public sealed class NvmlGpuService : IDisposable
             gpu.BusInterface = $"PCIe Gen{gen} x{width}";
         }
 
-        // Idle P0 high-power diagnostic
-        if (gpu.CoreLoadPercent <= 6 && gpu.PState == "P0" && gpu.PowerWatts >= 25.0)
+        // Idle high-power diagnostic (catches P0, P2, and P3 high-clock idle states without resetting on P0<->P3 oscillation)
+        bool isDeepSaveState = gpu.PState is "P8" or "P5";
+        if (gpu.CoreLoadPercent <= 6 && !isDeepSaveState && gpu.PowerWatts >= 22.0)
         {
-            _idleP0Ticks++;
-            if (_idleP0Ticks >= 8)
+            _idleP0Ticks = Math.Min(30, _idleP0Ticks + 1);
+            if (_idleP0Ticks >= 6)
             {
                 health.GpuIdleP0Warning = true;
-                health.GpuIdleDiagnosticText = $"检测到空载卡死 P0 ({gpu.PowerWatts:F1}W)，建议将 NVIDIA 电源管理设为自适应/正常";
+                health.GpuIdleDiagnosticText = $"空载驻留高频 ({gpu.PState} · {gpu.PowerWatts:F1}W)，检查高刷屏/后台占用或电源模式";
+            }
+            else
+            {
+                health.GpuIdleP0Warning = false;
+                health.GpuIdleDiagnosticText = $"高频状态回落观察中 ({gpu.PState} · {gpu.PowerWatts:F1}W)";
             }
         }
         else
         {
-            _idleP0Ticks = 0;
+            _idleP0Ticks = Math.Max(0, _idleP0Ticks - 2);
             health.GpuIdleP0Warning = false;
             health.GpuIdleDiagnosticText = $"空载节能正常 ({gpu.PState} · {gpu.PowerWatts:F1}W)";
         }

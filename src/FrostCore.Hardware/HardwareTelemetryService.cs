@@ -155,11 +155,21 @@ public sealed class HardwareTelemetryService : IDisposable
         }
         _memory.Update(snap.Memory);
 
-        var (minW, maxW) = PowerPlanController.ReadCurrentFrequencyWindow(_maxTurboGhz, _baseClockGhz, config.AcMinFreqGhz);
+        bool isHybrid = IsHybridArchitecture();
+        var (minW, maxW) = PowerPlanController.ReadCurrentFrequencyWindow(_maxTurboGhz, _baseClockGhz, config.AcMinFreqGhz, isHybrid);
         snap.Cpu.LockedMinFreqGhz = minW;
         snap.Cpu.LockedMaxFreqGhz = maxW;
 
         return snap;
+    }
+
+    private bool IsHybridArchitecture()
+    {
+        return _archTag.Contains("Alder Lake", StringComparison.OrdinalIgnoreCase) ||
+               _archTag.Contains("Raptor Lake", StringComparison.OrdinalIgnoreCase) ||
+               _archTag.Contains("Meteor Lake", StringComparison.OrdinalIgnoreCase) ||
+               _archTag.Contains("Arrow Lake", StringComparison.OrdinalIgnoreCase) ||
+               (_physicalCores > 8 && _logicalCores > _physicalCores && _logicalCores < _physicalCores * 2);
     }
 
     private void UpdateCpuAndFallbackGpu(TelemetrySnapshot snap, FrostCoreConfig config)
@@ -198,8 +208,10 @@ public sealed class HardwareTelemetryService : IDisposable
 
                         switch (s.SensorType)
                         {
-                            case SensorType.Clock when s.Name.Contains("Core #", StringComparison.OrdinalIgnoreCase) ||
-                                                       s.Name.Contains("P-Core", StringComparison.OrdinalIgnoreCase):
+                            case SensorType.Clock when !s.Name.Contains("Effective", StringComparison.OrdinalIgnoreCase) &&
+                                                       (s.Name.Contains("Core #", StringComparison.OrdinalIgnoreCase) ||
+                                                        s.Name.Contains("P-Core", StringComparison.OrdinalIgnoreCase) ||
+                                                        s.Name.Contains("E-Core", StringComparison.OrdinalIgnoreCase)):
                                 if (val > 100) coreClocks.Add(Math.Round(val / 1000.0, 2));
                                 break;
                             case SensorType.Temperature:
@@ -257,6 +269,11 @@ public sealed class HardwareTelemetryService : IDisposable
 
         cpu.CoreFrequenciesGhz = coreClocks.Take(_physicalCores).ToArray();
         cpu.MaxCoreFreqGhz = Math.Round(cpu.CoreFrequenciesGhz.Max(), 2);
+        if (cpu.MaxCoreFreqGhz > _maxTurboGhz && cpu.MaxCoreFreqGhz <= 6.8)
+        {
+            _maxTurboGhz = Math.Ceiling(cpu.MaxCoreFreqGhz * 10.0) / 10.0;
+            cpu.MaxTurboGhz = _maxTurboGhz;
+        }
         cpu.AvgCoreFreqGhz = Math.Round(cpu.CoreFrequenciesGhz.Average(), 2);
         cpu.TotalLoadPercent = Math.Clamp(totalLoad ?? 0, 0, 100);
         cpu.PackageTempC = pkgTemp ?? maxCoreTemp ?? EstimateTempWhenNonElevated(cpu.TotalLoadPercent);
@@ -774,8 +791,11 @@ public sealed class HardwareTelemetryService : IDisposable
 
         try
         {
-            double minGhz = cfg.AcMinFreqGhz > 0 ? cfg.AcMinFreqGhz : 3.50;
-            double maxGhz = cfg.AcMaxFreqGhz >= minGhz ? cfg.AcMaxFreqGhz : 4.10;
+            if (!forceImmediate && cfg.AcMaxFreqGhz <= 0 && cfg.AcMinFreqGhz <= 0)
+                return;
+
+            double minGhz = cfg.AcMinFreqGhz > 0 ? cfg.AcMinFreqGhz : _baseClockGhz;
+            double maxGhz = cfg.AcMaxFreqGhz >= minGhz ? cfg.AcMaxFreqGhz : _maxTurboGhz;
 
             bool ok1A0 = _readCpuReg(0x1A0, out uint miscEax, out uint miscEdx);
             bool ok1AD = _readCpuReg(0x1AD, out uint trlEax, out uint trlEdx);

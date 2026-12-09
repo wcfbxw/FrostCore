@@ -81,7 +81,7 @@
 ## 🚀 快速开始
 
 ### 方式一：下载免安装便携版（推荐）
-1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.3-win-x64.zip` 并解压到任意英文或常规目录。
+1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.4-win-x64.zip` 并解压到任意英文或常规目录。
 2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0) 与 Windows 10/11 自带的 **Microsoft Edge WebView2 Runtime**。
 3. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
 

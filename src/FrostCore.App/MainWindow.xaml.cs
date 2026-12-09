@@ -688,8 +688,11 @@ public partial class MainWindow : Window
                     bool keepTray = _config.StartMinimizedToTray;
                     _config.ActiveMode = PerformanceMode.Frost;
                     _config.PollingIntervalMs = 600;
-                    _config.AcMinFreqGhz = 3.50;
-                    _config.AcMaxFreqGhz = 4.10;
+                    _config.AcMinFreqGhz = 0;
+                    _config.AcMaxFreqGhz = 0;
+                    _config.CpuVoltageOffsetMv = 0;
+                    _config.CpuPl1Watts = 0;
+                    _config.CpuPl2Watts = 0;
                     _config.GpuCoreOffsetEnabled = false;
                     _config.GpuMemOffsetEnabled = false;
                     _config.GpuPowerLimitEnabled = false;

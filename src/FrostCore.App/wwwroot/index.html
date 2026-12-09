@@ -393,7 +393,7 @@
               <div class="well" style="padding:12px;display:flex;align-items:center;gap:14px">
                 <canvas id="cpuDialCanvas" width="112" height="112" style="width:112px;height:112px;flex-shrink:0"></canvas>
                 <div style="flex:1;min-width:0">
-                  <div class="micro">CPU PACKAGE</div>
+                  <div class="micro" id="hero-cpu-short" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">CPU PACKAGE</div>
                   <div style="margin:3px 0 6px">
                     <span id="hero-cpu-ghz" class="mono" style="font-size:23px;font-weight:700;color:#fff">--</span>
                     <span class="mono" style="font-size:12px;color:var(--ink-low)">GHz</span>
@@ -410,9 +410,9 @@
               <div class="well" style="padding:12px;display:flex;align-items:center;gap:14px">
                 <canvas id="gpuDialCanvas" width="112" height="112" style="width:112px;height:112px;flex-shrink:0"></canvas>
                 <div style="flex:1;min-width:0">
-                  <div class="row-between">
-                    <span class="micro" id="hero-gpu-short">DISCRETE GPU</span>
-                    <span class="mono" id="hero-gpu-pstate" style="font-size:11px;color:var(--mint)">P8</span>
+                  <div class="row-between" style="gap:6px">
+                    <span class="micro" id="hero-gpu-short" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">DISCRETE GPU</span>
+                    <span class="mono" id="hero-gpu-pstate" style="font-size:11px;color:var(--mint);flex-shrink:0">P8</span>
                   </div>
                   <div style="margin:3px 0 6px">
                     <span id="hero-gpu-mhz" class="mono" style="font-size:23px;font-weight:700;color:#fff">--</span>
@@ -542,7 +542,7 @@
               <div style="position:relative;height:18px;background:#12161f;border-radius:4px;overflow:hidden;border:1px solid var(--hairline)">
                 <div id="band-fill" style="position:absolute;top:0;bottom:0;background:rgba(124,231,255,0.25);border-left:2px solid var(--cryo);border-right:2px solid var(--cryo);left:73%;width:16%"></div>
               </div>
-              <div class="row-between mono" style="font-size:11px;color:var(--ink-dim);margin-top:6px">
+              <div id="cpu-freq-ruler" class="row-between mono" style="font-size:11px;color:var(--ink-dim);margin-top:6px">
                 <span>0.8G</span><span>1.5G</span><span>2.3G</span><span>3.1G</span><span>3.8G</span><span>4.5G</span>
               </div>
             </div>
@@ -552,15 +552,15 @@
                 <span style="color:var(--ink-mid)">最低驻留频率 (插电 &amp; 电池)</span>
                 <span id="cpu-min-val" class="mono" style="font-weight:700">3.50 GHz</span>
               </div>
-              <input id="in-cpu-min" type="range" min="0.8" max="4.5" step="0.1" value="3.5" oninput="onCpuDraftChange()" class="fader" />
+              <input id="in-cpu-min" type="range" min="0.8" max="6.2" step="0.1" value="3.5" oninput="onCpuDraftChange()" class="fader" />
             </div>
 
             <div>
               <div class="row-between" style="font-size:12px;margin-bottom:7px">
                 <span style="color:var(--ink-mid)">最高睿频封顶 (插电 &amp; 电池)</span>
-                <span id="cpu-max-val" class="mono" style="font-weight:700">4.10 GHz</span>
+                <span id="cpu-max-val" class="mono" style="font-weight:700">4.50 GHz</span>
               </div>
-              <input id="in-cpu-max" type="range" min="1.6" max="4.5" step="0.1" value="4.1" oninput="onCpuDraftChange()" class="fader" />
+              <input id="in-cpu-max" type="range" min="1.2" max="6.2" step="0.1" value="4.5" oninput="onCpuDraftChange()" class="fader" />
             </div>
           </div>
 
@@ -595,12 +595,12 @@
               <input id="in-cpu-uv" type="range" min="-150" max="50" step="5" value="-75" oninput="onCpuDraftChange()" class="fader" />
             </div>
 
-            <div class="well row-between" style="padding:11px 13px;font-size:12px">
-              <div>
-                <div style="font-weight:600;color:#cfd6e4">处理器倍频规格</div>
-                <div id="cpu-mult-note" style="color:var(--ink-low);font-size:11.5px;margin-top:2px">单核最高 4.50 GHz · 未锁频型号自动展开倍频超频滑块</div>
+            <div class="well row-between" style="padding:11px 13px;font-size:12px;gap:10px">
+              <div style="min-width:0">
+                <div id="cpu-full-name" style="font-weight:600;color:#cfd6e4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Intel Core Processor</div>
+                <div id="cpu-mult-note" style="color:var(--ink-low);font-size:11.5px;margin-top:2px">正在读取处理器硬件规格...</div>
               </div>
-              <span class="mono" style="color:var(--cryo);font-weight:700">AUTO</span>
+              <span id="cpu-mult-badge" class="mono" style="color:var(--cryo);font-weight:700;flex-shrink:0">AUTO</span>
             </div>
           </div>
 
@@ -1041,6 +1041,7 @@
     let historySeeded = false;
     let liveCpuTemp = 55;
     let liveGpuTemp = 48;
+    let baseClockGhz = 3.10;
     let maxTurboGhz = 4.50;
     let gpuMaxLimitW = 135;
     let scopeHoverX = -1;
@@ -1165,10 +1166,46 @@
       });
     }
 
+    function formatShortCpuName(rawName) {
+      if (!rawName) return 'CPU';
+      return rawName
+        .replace(/\b\d+th\s+Gen\s+/gi, '')
+        .replace(/Intel\(R\)\s*/gi, '')
+        .replace(/Core\(TM\)\s*/gi, 'Core ')
+        .replace(/AMD\s+/gi, '')
+        .replace(/\s+with\s+Radeon.*$/i, '')
+        .replace(/\s+\d+-Core\s+Processor$/i, '')
+        .replace(/\s+CPU\s+@.*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function formatShortGpuName(rawName) {
+      if (!rawName) return 'DISCRETE GPU';
+      return rawName
+        .replace(/^NVIDIA\s+GeForce\s+/i, '')
+        .replace(/^AMD\s+Radeon\s+/i, '')
+        .replace(/\s+Laptop\s+GPU$/i, ' Laptop')
+        .trim();
+    }
+
+    function updateCpuFreqRuler(maxG) {
+      const ruler = document.getElementById('cpu-freq-ruler');
+      if (!ruler) return;
+      const span = Math.max(1.0, maxG - 0.8);
+      const ticks = [];
+      for (let i = 0; i <= 5; i++) {
+        ticks.push((0.8 + (span * i) / 5).toFixed(1) + 'G');
+      }
+      ruler.innerHTML = ticks.map(t => `<span>${t}</span>`).join('');
+    }
+
     function renderLiveTelemetry(s, cfg, pulseRunning, pulseStatus, configPath) {
       liveCpuTemp = s.cpu.packageTempC || 0;
       liveGpuTemp = s.gpu.tempC || 0;
-      maxTurboGhz = s.cpu.maxTurboGhz || 4.50;
+      baseClockGhz = s.cpu.baseClockGhz || 3.10;
+      maxTurboGhz = Math.max(baseClockGhz, s.cpu.maxTurboGhz || 4.50);
+      updateCpuFreqRuler(maxTurboGhz);
 
       if (!historySeeded && liveCpuTemp > 0) {
         bufCpu.fill(Math.round(liveCpuTemp));
@@ -1181,8 +1218,10 @@
 
       // Header & Footer
       lastElevated = !!s.isElevated;
+      const shortCpu = formatShortCpuName(s.cpu.name);
+      const shortGpu = formatShortGpuName(s.gpu.name);
       const boardTxt = s.fans.boardModel ? s.fans.boardModel + ' · ' : '';
-      document.getElementById('hdr-hw-summary').textContent = `${boardTxt}${s.cpu.name} · ${s.gpu.name}`;
+      document.getElementById('hdr-hw-summary').textContent = `${boardTxt}${shortCpu} · ${shortGpu}`;
       document.getElementById('ftr-ram').textContent = `APP RAM: ${s.processWorkingSetMb.toFixed(1)} MB`;
       document.getElementById('ftr-elev').innerHTML = s.isElevated
         ? '<i class="dot" style="background:var(--mint)"></i>ADMIN EC READY'
@@ -1209,8 +1248,13 @@
       document.getElementById('jet-rotor').classList.toggle('spin', s.fans.maxCoolActive);
       document.getElementById('jet-lbl').textContent = s.fans.maxCoolActive ? '强冷 100%' : '强冷 OFF';
 
-      // CPU Card
-      document.getElementById('tag-cpu-arch').textContent = `${s.cpu.architectureTag} · ${s.cpu.physicalCores}C/${s.cpu.logicalProcessors}T`;
+      // CPU Card (Prominent model display + Tab 02 spec header)
+      document.getElementById('hero-cpu-short').textContent = shortCpu;
+      document.getElementById('hero-cpu-short').title = s.cpu.name;
+      const showArchInTag = !shortCpu.toLowerCase().includes(s.cpu.architectureTag.replace(/^Intel\s+/i, '').toLowerCase());
+      document.getElementById('tag-cpu-arch').textContent = showArchInTag
+        ? `${shortCpu} · ${s.cpu.architectureTag} · ${s.cpu.physicalCores}C/${s.cpu.logicalProcessors}T`
+        : `${s.cpu.architectureTag} · ${s.cpu.physicalCores}C/${s.cpu.logicalProcessors}T`;
       const uvSign = s.cpu.activeVoltageOffsetMv > 0 ? '+' : '';
       document.getElementById('hero-uv-tag').textContent = `${uvSign}${s.cpu.activeVoltageOffsetMv} mV`;
       document.getElementById('hero-cpu-ghz').textContent = s.cpu.maxCoreFreqGhz.toFixed(2);
@@ -1219,9 +1263,14 @@
       document.getElementById('hero-cpu-u').textContent = `${s.cpu.totalLoadPercent.toFixed(0)} %`;
       document.getElementById('hero-window-lbl').textContent = `WINDOW: ${s.cpu.lockedMinFreqGhz.toFixed(2)} – ${s.cpu.lockedMaxFreqGhz.toFixed(2)} GHz`;
 
+      document.getElementById('cpu-full-name').textContent = s.cpu.name;
+      const tdpInfo = s.cpu.tdpWatts > 0 ? ` · TDP ${s.cpu.tdpWatts.toFixed(0)} W` : '';
+      document.getElementById('cpu-mult-note').textContent = `基准 ${baseClockGhz.toFixed(2)} GHz · 最高睿频 ${maxTurboGhz.toFixed(2)} GHz${tdpInfo}`;
+      document.getElementById('cpu-mult-badge').textContent = s.cpu.isMultiplierUnlocked ? 'UNLOCKED' : 'SPEEDSHIFT';
+
       // GPU Card
-      const shortGpu = s.gpu.name.replace('NVIDIA GeForce ', '').replace('AMD Radeon ', '');
       document.getElementById('hero-gpu-short').textContent = shortGpu;
+      document.getElementById('hero-gpu-short').title = s.gpu.name;
       document.getElementById('hero-gpu-pstate').textContent = s.gpu.pState;
       document.getElementById('hero-gpu-mhz').textContent = s.gpu.coreClockMhz;
       document.getElementById('hero-gpu-w').textContent = `${s.gpu.powerWatts.toFixed(1)} W`;
@@ -1254,12 +1303,19 @@
         renderVuBar('vu-cpu', s.cpu.packagePowerWatts, effPl1, '#7ce7ff');
       }
 
-      const gpuCap = s.gpu.enforcedPowerLimitWatts > 0
-        ? s.gpu.enforcedPowerLimitWatts
-        : (vbMaxW > 0 ? vbMaxW : (s.gpu.defaultPowerLimitWatts > 0 ? s.gpu.defaultPowerLimitWatts : 0));
-      document.getElementById('vu-gpu-txt').textContent = gpuCap > 0
-        ? `${s.gpu.powerWatts.toFixed(1)} / ${gpuCap.toFixed(0)} W`
-        : `${s.gpu.powerWatts.toFixed(1)} W`;
+      const userCustomGpuPwr = !!(cfg.gpuPowerLimitEnabled && cfg.gpuTargetPowerWatts > 30);
+      const enfW = s.gpu.enforcedPowerLimitWatts || 0;
+      const isDynamicBoostSplit = !userCustomGpuPwr && vbMaxW > 0 && enfW > 0 && vbMaxW > enfW + 2;
+      const gpuCap = userCustomGpuPwr
+        ? (enfW > 0 ? enfW : cfg.gpuTargetPowerWatts)
+        : (vbMaxW > 0 ? vbMaxW : (enfW > 0 ? enfW : (s.gpu.defaultPowerLimitWatts || 0)));
+      if (isDynamicBoostSplit) {
+        document.getElementById('vu-gpu-txt').innerHTML = `${s.gpu.powerWatts.toFixed(1)} / ${vbMaxW.toFixed(0)} W <small style="color:var(--mint)">(动态 ${enfW.toFixed(0)}W)</small>`;
+      } else {
+        document.getElementById('vu-gpu-txt').textContent = gpuCap > 0
+          ? `${s.gpu.powerWatts.toFixed(1)} / ${gpuCap.toFixed(0)} W`
+          : `${s.gpu.powerWatts.toFixed(1)} W`;
+      }
       renderVuBar('vu-gpu', s.gpu.powerWatts, gpuCap > 0 ? gpuCap : 135, '#32d74b');
 
       const diagEl = document.getElementById('diag-pstate');
@@ -1360,7 +1416,7 @@
         updateKbDeckVisual(Math.max(liveCpuTemp, liveGpuTemp));
       }
 
-      renderCoreBars(s.cpu.coreFrequenciesGhz);
+      renderCoreBars(s.cpu.coreFrequenciesGhz, s.cpu);
       if (!document.getElementById('view-telemetry').classList.contains('hidden')) {
         drawTickDial('cpuDialCanvas', Math.round(liveCpuTemp), '#7ce7ff');
         drawTickDial('gpuDialCanvas', Math.round(liveGpuTemp), '#32d74b');
@@ -1371,19 +1427,28 @@
       }
     }
 
-    function renderCoreBars(clocks) {
+    function renderCoreBars(clocks, cpu) {
       if (!clocks || !clocks.length) return;
       const box = document.getElementById('core-bars');
+      const arch = (cpu && cpu.architectureTag) ? cpu.architectureTag : '';
+      const pCores = (cpu && cpu.physicalCores > 8 && cpu.logicalProcessors > cpu.physicalCores && cpu.logicalProcessors < cpu.physicalCores * 2 &&
+                      /Alder Lake|Raptor Lake|Meteor Lake|Arrow Lake/i.test(arch))
+        ? (cpu.logicalProcessors - cpu.physicalCores)
+        : 0;
+
       box.innerHTML = clocks.map((ghz, i) => {
+        const isHybridE = pCores > 0 && i >= pCores;
+        const lbl = pCores > 0 ? (isHybridE ? `E${i - pCores}` : `P${i}`) : `C${i}`;
+        const barColor = isHybridE ? 'var(--mint)' : 'var(--cryo)';
         const pct = Math.max(6, Math.min(100, Math.round(((ghz - 0.8) / Math.max(1, maxTurboGhz - 0.8)) * 100)));
         return `
           <div class="well" style="padding:7px 8px">
             <div class="row-between mono" style="font-size:11px;margin-bottom:5px">
-              <span style="color:var(--ink-low)">C${i}</span>
+              <span style="color:${isHybridE ? 'var(--mint)' : 'var(--ink-low)'}">${lbl}</span>
               <span>${ghz.toFixed(2)}</span>
             </div>
             <div style="height:5px;background:rgba(255,255,255,0.05);border-radius:2px;overflow:hidden">
-              <div style="height:100%;width:${pct}%;background:var(--cryo)"></div>
+              <div style="height:100%;width:${pct}%;background:${barColor}"></div>
             </div>
           </div>`;
       }).join('');
@@ -1521,11 +1586,15 @@
       const s = committedSnap;
       if (!cfg || !s) return;
 
-      // Tab 02: CPU Tuning
-      document.getElementById('in-cpu-min').max = maxTurboGhz;
-      document.getElementById('in-cpu-max').max = maxTurboGhz;
-      document.getElementById('in-cpu-min').value = cfg.acMinFreqGhz > 0 ? cfg.acMinFreqGhz : s.cpu.lockedMinFreqGhz;
-      document.getElementById('in-cpu-max').value = cfg.acMaxFreqGhz > 0 ? cfg.acMaxFreqGhz : s.cpu.lockedMaxFreqGhz;
+      // Tab 02: CPU Tuning (set .max BEFORE .value so >4.5GHz CPUs like 5.2GHz i9-12900K are never browser-clamped!)
+      const minEl = document.getElementById('in-cpu-min');
+      const maxEl = document.getElementById('in-cpu-max');
+      minEl.max = maxTurboGhz.toFixed(1);
+      maxEl.max = maxTurboGhz.toFixed(1);
+      const initMin = (cfg.acMinFreqGhz > 0) ? Math.min(maxTurboGhz, cfg.acMinFreqGhz) : s.cpu.lockedMinFreqGhz;
+      const initMax = (cfg.acMaxFreqGhz > 0) ? Math.min(maxTurboGhz, cfg.acMaxFreqGhz) : s.cpu.lockedMaxFreqGhz;
+      minEl.value = initMin.toFixed(1);
+      maxEl.value = Math.max(initMin, initMax).toFixed(1);
       document.getElementById('in-cpu-uv').value = (typeof cfg.cpuVoltageOffsetMv === 'number') ? cfg.cpuVoltageOffsetMv : s.cpu.activeVoltageOffsetMv;
       document.getElementById('in-cpu-pl1').value = (cfg.cpuPl1Watts > 0 && cfg.cpuPl1Watts < 220) ? Math.round(cfg.cpuPl1Watts) : 220;
       document.getElementById('in-cpu-pl2').value = (cfg.cpuPl2Watts > 0 && cfg.cpuPl2Watts < 220) ? Math.round(cfg.cpuPl2Watts) : 220;
@@ -1613,8 +1682,10 @@
     }
 
     function resetCpuDraft() {
-      document.getElementById('in-cpu-min').value = Math.min(3.5, maxTurboGhz);
-      document.getElementById('in-cpu-max').value = Math.min(4.1, maxTurboGhz);
+      document.getElementById('in-cpu-min').max = maxTurboGhz.toFixed(1);
+      document.getElementById('in-cpu-max').max = maxTurboGhz.toFixed(1);
+      document.getElementById('in-cpu-min').value = Math.min(baseClockGhz, maxTurboGhz).toFixed(1);
+      document.getElementById('in-cpu-max').value = maxTurboGhz.toFixed(1);
       document.getElementById('in-cpu-uv').value = 0;
       document.getElementById('in-cpu-pl1').value = 220;
       document.getElementById('in-cpu-pl2').value = 220;
