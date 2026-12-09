@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Management;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using FrostCore.Shared;
 using LibreHardwareMonitor.Hardware;
@@ -15,9 +18,28 @@ public sealed class HardwareTelemetryService : IDisposable
     private long _prevIdleTicks;
     private long _prevTotalTicks;
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetSystemTimes(out long lpIdleTime, out long lpKernelTime, out long lpUserTime);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr SetThreadAffinityMask(IntPtr hThread, IntPtr dwThreadAffinityMask);
+
+    private delegate bool ReadRegDelegate(uint index, out uint eax, out uint edx);
+    private delegate bool WriteRegDelegate(uint index, uint eax, uint edx);
+
+    private Func<bool>? _isRing0Open;
+    private ReadRegDelegate? _readCpuReg;
+    private WriteRegDelegate? _writeCpuReg;
+    private MethodInfo? _writeCpuRegFallbackMi;
+    private object? _groupAffinityZero;
+    private MethodInfo? _groupAffinitySingleMi;
+    private DateTime _lastFreqGuardCheckUtc = DateTime.MinValue;
+    private bool _freqDiagDumped;
+    private int _freqRepairCount;
 
     private bool _initialized;
     private bool _isElevated;
@@ -97,6 +119,7 @@ public sealed class HardwareTelemetryService : IDisposable
             // Continues gracefully with GetSystemTimes + NVML + Win32 fallbacks
         }
 
+        BindRing0CpuRegAccess();
         _ = ReadWin32CpuLoadPercent();
         RefreshPersistedOffsetAndPlFromSystem();
     }
@@ -235,6 +258,12 @@ public sealed class HardwareTelemetryService : IDisposable
         cpu.CoreVidVolts = coreVid ?? EstimateVidWhenNonElevated(cpu.AvgCoreFreqGhz, cpu.ActiveVoltageOffsetMv);
         cpu.ThermalThrottling = cpu.PackageTempC >= 94;
         cpu.PowerLimitThrottling = !cpu.IsPl1Unlimited && cpu.PackagePowerWatts >= cpu.ActivePl1Watts - 1.5;
+
+        if (_isElevated && (DateTime.UtcNow - _lastFreqGuardCheckUtc).TotalSeconds >= 2.5)
+        {
+            _lastFreqGuardCheckUtc = DateTime.UtcNow;
+            EnforceUserCpuFrequencyGuard(config, cpu.PackageTempC);
+        }
     }
 
     private static void PopulateNonNvidiaGpuFromLhm(IHardware hw, GpuTelemetry gpu)
@@ -321,6 +350,11 @@ public sealed class HardwareTelemetryService : IDisposable
         cfg.CpuPl1Watts = pl1W;
         cfg.CpuPl2Watts = pl2W;
         ConfigStore.Save(cfg);
+
+        if (_isElevated)
+        {
+            EnforceUserCpuFrequencyGuard(cfg, currentTempC: 60.0, forceImmediate: true);
+        }
 
         // If XTU3SERVICE is present and we are elevated, apply voltage offset directly via XTU SDK helper
         bool uvApplied = false;
@@ -591,6 +625,175 @@ public sealed class HardwareTelemetryService : IDisposable
     {
         double baseVid = 0.72 + Math.Max(0, (avgGhz - 0.80)) * 0.115;
         return Math.Round(Math.Clamp(baseVid + (offsetMv / 1000.0), 0.65, 1.45), 3);
+    }
+
+    private void BindRing0CpuRegAccess()
+    {
+        if (!_isElevated) return;
+        try
+        {
+            Assembly asm = typeof(Computer).Assembly;
+            Type? ring0 = asm.GetType("LibreHardwareMonitor.Hardware.Ring0");
+            if (ring0 is null) return;
+
+            MethodInfo? isOpenMi = ring0.GetMethod("get_IsOpen", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            if (isOpenMi is not null)
+                _isRing0Open = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), isOpenMi);
+
+            Type uintRef = typeof(uint).MakeByRefType();
+            MethodInfo? read3 = ring0.GetMethod("ReadMsr", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint), uintRef, uintRef], null);
+            if (read3 is not null)
+                _readCpuReg = (ReadRegDelegate)Delegate.CreateDelegate(typeof(ReadRegDelegate), read3);
+
+            MethodInfo? write3 = ring0.GetMethod("WriteMsr", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint), typeof(uint), typeof(uint)], null);
+            if (write3 is not null)
+            {
+                _writeCpuReg = (WriteRegDelegate)Delegate.CreateDelegate(typeof(WriteRegDelegate), write3);
+            }
+            else
+            {
+                Type? gaType = asm.GetType("LibreHardwareMonitor.Hardware.GroupAffinity");
+                if (gaType is not null)
+                {
+                    _groupAffinitySingleMi = gaType.GetMethod("Single", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(ushort), typeof(int)], null);
+                    _groupAffinityZero = _groupAffinitySingleMi?.Invoke(null, [(ushort)0, 0]);
+                    _writeCpuRegFallbackMi = ring0.GetMethod("WriteMsr", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, [typeof(uint), typeof(uint), typeof(uint), gaType], null);
+                }
+            }
+        }
+        catch
+        {
+            // Non-critical if Ring0 binding unavailable
+        }
+    }
+
+    private bool WriteCpuRegOnCore(int coreIndex, uint regIndex, uint eax, uint edx)
+    {
+        if (_writeCpuReg is not null)
+        {
+            IntPtr thread = GetCurrentThread();
+            IntPtr prev = SetThreadAffinityMask(thread, (IntPtr)(1L << coreIndex));
+            try
+            {
+                return _writeCpuReg(regIndex, eax, edx);
+            }
+            finally
+            {
+                if (prev != IntPtr.Zero)
+                    SetThreadAffinityMask(thread, prev);
+            }
+        }
+
+        if (_writeCpuRegFallbackMi is not null && _groupAffinitySingleMi is not null)
+        {
+            object? aff = _groupAffinitySingleMi.Invoke(null, [(ushort)0, coreIndex]);
+            if (aff is not null)
+                return _writeCpuRegFallbackMi.Invoke(null, [regIndex, eax, edx, aff]) is true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Prevents Clevo EC / ACPI bogus _PPC or SMM Turbo-disable latches from capping user-configured Turbo frequencies down to 3.10 GHz base clock.
+    /// Respects thermal safety (never overrides if CPU >= 88C).
+    /// </summary>
+    private void EnforceUserCpuFrequencyGuard(FrostCoreConfig cfg, double currentTempC, bool forceImmediate = false)
+    {
+        if (!_isElevated || !_archTag.StartsWith("Intel", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!forceImmediate && currentTempC >= 88.0)
+            return;
+        if (_readCpuReg is null || (_writeCpuReg is null && _writeCpuRegFallbackMi is null) || _isRing0Open is null || !_isRing0Open())
+            return;
+
+        try
+        {
+            double minGhz = cfg.AcMinFreqGhz > 0 ? cfg.AcMinFreqGhz : 3.50;
+            double maxGhz = cfg.AcMaxFreqGhz >= minGhz ? cfg.AcMaxFreqGhz : 4.10;
+            bool userWantsTurbo = maxGhz > _baseClockGhz + 0.05;
+
+            bool ok1A0 = _readCpuReg(0x1A0, out uint miscEax, out uint miscEdx);
+            bool ok1AD = _readCpuReg(0x1AD, out uint trlEax, out uint trlEdx);
+            bool ok770 = _readCpuReg(0x770, out uint pmEax, out _);
+            bool ok771 = _readCpuReg(0x771, out uint capEax, out _);
+            bool ok774 = _readCpuReg(0x774, out uint hwpBeforeEax, out uint hwpBeforeEdx);
+            bool ok19C = _readCpuReg(0x19C, out uint thermEax, out _);
+            bool ok1FC = _readCpuReg(0x1FC, out uint pwrCtlEax, out _);
+
+            bool repairedThisPass = false;
+            bool turboWasDisabledBit38 = ok1A0 && (miscEdx & 0x40u) != 0;
+
+            int coreCount = Math.Clamp(_logicalCores, 1, 32);
+
+            // 1. Re-enable Intel Turbo Boost if SMM / EC unexpectedly flipped IA32_MISC_ENABLE bit 38 (edx bit 6)
+            if (userWantsTurbo && turboWasDisabledBit38)
+            {
+                uint fixedEdx = miscEdx & ~0x40u;
+                for (int c = 0; c < coreCount; c++)
+                    WriteCpuRegOnCore(c, 0x1A0, miscEax, fixedEdx);
+
+                PowerPlanController.ApplyFrequencyWindow(minGhz, maxGhz, _maxTurboGhz, _baseClockGhz);
+                repairedThisPass = true;
+            }
+
+            // 2. Enforce exact SpeedShift HWP [Min..Max] ratio window in IA32_HWP_REQUEST (0x774) if OS _PPC capped Max back to 31x (3.10 GHz)
+            uint hwpAfterEax = hwpBeforeEax;
+            if (ok770 && (pmEax & 1u) != 0 && ok774)
+            {
+                uint highestRatio = ok771 && (capEax & 0xFFu) is >= 25u and <= 65u
+                    ? (capEax & 0xFFu)
+                    : (uint)Math.Round(_maxTurboGhz * 10.0);
+
+                uint wantMin = (uint)Math.Clamp((int)Math.Round(minGhz * 10.0), 8, (int)highestRatio);
+                uint wantMax = (uint)Math.Clamp((int)Math.Round(maxGhz * 10.0), (int)wantMin, (int)highestRatio);
+                uint wantEpp = (minGhz >= _baseClockGhz - 0.05 || Math.Abs(maxGhz - minGhz) <= 0.15)
+                    ? 0u
+                    : (minGhz <= 0.85 ? 0x80u : 0x20u);
+
+                uint curMin = hwpBeforeEax & 0xFFu;
+                uint curMax = (hwpBeforeEax >> 8) & 0xFFu;
+                uint curEpp = (hwpBeforeEax >> 24) & 0xFFu;
+
+                if (forceImmediate || curMax != wantMax || curMin != wantMin || (wantEpp == 0 && curEpp > 16))
+                {
+                    hwpAfterEax = (wantMin & 0xFFu) | ((wantMax & 0xFFu) << 8) | ((wantEpp & 0xFFu) << 24);
+                    for (int c = 0; c < coreCount; c++)
+                        WriteCpuRegOnCore(c, 0x774, hwpAfterEax, hwpBeforeEdx);
+
+                    if (curMax < wantMax)
+                        repairedThisPass = true;
+                }
+            }
+
+            if (repairedThisPass) _freqRepairCount++;
+
+            if (!_freqDiagDumped || repairedThisPass)
+            {
+                _freqDiagDumped = true;
+                var diag = new
+                {
+                    Timestamp = DateTime.Now.ToString("O"),
+                    ConfiguredWindowGhz = $"{minGhz:F2} ~ {maxGhz:F2}",
+                    MiscEnable_0x1A0 = ok1A0 ? $"0x{miscEdx:X8}_{miscEax:X8}" : "N/A",
+                    TurboDisabledBit38 = turboWasDisabledBit38,
+                    TurboRatioLimit_0x1AD = ok1AD ? $"0x{trlEdx:X8}_{trlEax:X8}" : "N/A",
+                    HwpEnabled = ok770 && (pmEax & 1u) != 0,
+                    HwpCapabilities_0x771 = ok771 ? $"0x{capEax:X8} (Highest={capEax & 0xFF})" : "N/A",
+                    HwpRequestBefore_0x774 = ok774 ? $"0x{hwpBeforeEdx:X8}_{hwpBeforeEax:X8} (Min={hwpBeforeEax & 0xFF}, Max={(hwpBeforeEax >> 8) & 0xFF}, EPP={(hwpBeforeEax >> 24) & 0xFF})" : "N/A",
+                    HwpRequestAfter_0x774 = ok774 ? $"0x{hwpBeforeEdx:X8}_{hwpAfterEax:X8} (Min={hwpAfterEax & 0xFF}, Max={(hwpAfterEax >> 8) & 0xFF}, EPP={(hwpAfterEax >> 24) & 0xFF})" : "N/A",
+                    ThermStatus_0x19C = ok19C ? $"0x{thermEax:X8}" : "N/A",
+                    PowerCtl_0x1FC = ok1FC ? $"0x{pwrCtlEax:X8}" : "N/A",
+                    RepairCount = _freqRepairCount
+                };
+                File.WriteAllText(
+                    Path.Combine(ConfigStore.DataDirectory, "cpu_freq_diag.json"),
+                    JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
+            }
+        }
+        catch
+        {
+            // Isolated from telemetry loop
+        }
     }
 
     public void Dispose()

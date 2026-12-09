@@ -48,6 +48,7 @@ public sealed class FanControlEngine : IDisposable
     private int _lastAppliedCpuDutyPct = -1;
     private int _lastAppliedGpuDutyPct = -1;
     private DateTime _lastEcDutyWriteUtc = DateTime.MinValue;
+    private DateTime _lastEc9EVerifyUtc = DateTime.MinValue;
 
     // Anti-collision glitch filter state
     private int _lastValidCpuRpm;
@@ -682,18 +683,18 @@ public sealed class FanControlEngine : IDisposable
             {
                 initStatus66 = _readPort(EcCmdPort);
 
-                // 1. Read Fan 1 (CPU) 16-bit tach period at EC RAM 0xD0 (MSB) & 0xD1 (LSB) with back-to-back consensus verification
-                okD0 = TryReadEcRamWordVerified(0xD0, 0xD1, out d0d1);
+                // 1. Read Fan 1 (CPU) 16-bit tach period at EC RAM 0xD0 (MSB) & 0xD1 (LSB)
+                okD0 = TryReadEcRamWordVerified(0xD0, 0xD1, _lastValidCpuRpm, out d0d1);
                 if (okD0) rawCpuRpm = RawTachToRpm(d0d1);
 
-                // 2. Read Fan 2 (GPU1) 16-bit tach period at EC RAM 0xD2 (MSB) & 0xD3 (LSB) with back-to-back consensus verification
+                // 2. Read Fan 2 (GPU1) 16-bit tach period at EC RAM 0xD2 (MSB) & 0xD3 (LSB)
                 byte gpuHiAddr = _gpuUsesFan3 ? (byte)0xD4 : (byte)0xD2;
                 byte gpuLoAddr = _gpuUsesFan3 ? (byte)0xD5 : (byte)0xD3;
-                okD2 = TryReadEcRamWordVerified(gpuHiAddr, gpuLoAddr, out d2d3);
+                okD2 = TryReadEcRamWordVerified(gpuHiAddr, gpuLoAddr, _lastValidGpuRpm, out d2d3);
                 if (okD2) rawGpuRpm = RawTachToRpm(d2d3);
 
                 // 3. Check Fan 3 (0xD4/0xD5) if Fan 2 reads 0 while GPU is warm
-                if (!_gpuUsesFan3 && rawGpuRpm == 0 && gpuTempC >= 54.0 && TryReadEcRamWordVerified(0xD4, 0xD5, out d4d5))
+                if (!_gpuUsesFan3 && rawGpuRpm == 0 && gpuTempC >= 54.0 && TryReadEcRamWordVerified(0xD4, 0xD5, 0, out d4d5))
                 {
                     int fan3Rpm = RawTachToRpm(d4d5);
                     if (fan3Rpm > 0)
@@ -703,15 +704,21 @@ public sealed class FanControlEngine : IDisposable
                     }
                 }
 
-                // 4. Read exact real-time PWM duty (0..255) via verified EC Command 0x9E (GetTempFanDuty)
-                ok9E1 = TryReadEcCommand9EDutyVerified(1, out rawDuty1);
-                if (ok9E1 && rawDuty1 < 255)
-                    ecCpuDutyPct = rawDuty1 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty1 * 100.0 / 255.0), 1, 100);
+                // 4. Throttle 3-byte 0x9E duty readback to once every 5.0s under active control to avoid colliding with Windows acpi.sys
+                DateTime nowUtc = DateTime.UtcNow;
+                bool need9ERead = !_probeDumped || !_weTookManualControl || (nowUtc - _lastEc9EVerifyUtc).TotalSeconds >= 5.0;
+                if (need9ERead)
+                {
+                    _lastEc9EVerifyUtc = nowUtc;
+                    ok9E1 = TryReadEcCommand9EDutyVerified(1, out rawDuty1);
+                    if (ok9E1 && rawDuty1 < 255)
+                        ecCpuDutyPct = rawDuty1 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty1 * 100.0 / 255.0), 1, 100);
 
-                byte gpuFanIdx = _gpuUsesFan3 ? (byte)3 : (byte)2;
-                ok9E2 = TryReadEcCommand9EDutyVerified(gpuFanIdx, out rawDuty2);
-                if (ok9E2 && rawDuty2 < 255)
-                    ecGpuDutyPct = rawDuty2 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty2 * 100.0 / 255.0), 1, 100);
+                    byte gpuFanIdx = _gpuUsesFan3 ? (byte)3 : (byte)2;
+                    ok9E2 = TryReadEcCommand9EDutyVerified(gpuFanIdx, out rawDuty2);
+                    if (ok9E2 && rawDuty2 < 255)
+                        ecGpuDutyPct = rawDuty2 == 0 ? 0 : Math.Clamp((int)Math.Round(rawDuty2 * 100.0 / 255.0), 1, 100);
+                }
             }
             finally
             {
@@ -788,15 +795,24 @@ public sealed class FanControlEngine : IDisposable
     }
 
     /// <summary>
-    /// 2-of-3 back-to-back consensus read (~80us) rejecting any 1-byte shift caused by uncooperative external 0x62/0x66 pollers.
+    /// Fast low-traffic tach reader: accepts 1st read immediately when consistent with running RPM, only doing consensus retry on large jumps.
     /// </summary>
-    private bool TryReadEcRamWordVerified(byte msbOffset, byte lsbOffset, out ushort verifiedWord)
+    private bool TryReadEcRamWordVerified(byte msbOffset, byte lsbOffset, int prevValidRpm, out ushort verifiedWord)
     {
         verifiedWord = 0;
         bool ok1 = TryReadEcRamWord(msbOffset, lsbOffset, out ushort w1);
-        bool ok2 = TryReadEcRamWord(msbOffset, lsbOffset, out ushort w2);
+        if (ok1 && prevValidRpm > 0)
+        {
+            int r1 = RawTachToRpm(w1);
+            if (r1 > 0 && Math.Abs(r1 - prevValidRpm) <= 450)
+            {
+                verifiedWord = w1;
+                return true;
+            }
+        }
 
-        if (ok1 && ok2 && Math.Abs(w1 - w2) <= 20)
+        bool ok2 = TryReadEcRamWord(msbOffset, lsbOffset, out ushort w2);
+        if (ok1 && ok2 && Math.Abs(w1 - w2) <= 24)
         {
             verifiedWord = w2;
             return true;
@@ -804,12 +820,12 @@ public sealed class FanControlEngine : IDisposable
 
         if (TryReadEcRamWord(msbOffset, lsbOffset, out ushort w3))
         {
-            if (ok2 && Math.Abs(w2 - w3) <= 20)
+            if (ok2 && Math.Abs(w2 - w3) <= 24)
             {
                 verifiedWord = w3;
                 return true;
             }
-            if (ok1 && Math.Abs(w1 - w3) <= 20)
+            if (ok1 && Math.Abs(w1 - w3) <= 24)
             {
                 verifiedWord = w3;
                 return true;
@@ -832,8 +848,7 @@ public sealed class FanControlEngine : IDisposable
         value = 0;
         if (_readPort is null || _writePort is null) return false;
 
-        DrainOutputBuffer();
-        if (!WaitInputBufferEmpty()) return false;
+        if (!WaitEcBusIdleForCommand()) return false;
         _writePort(EcCmdPort, 0x80); // RD_EC
         if (!WaitInputBufferEmpty()) return false;
         _writePort(EcDataPort, offset);
@@ -882,8 +897,7 @@ public sealed class FanControlEngine : IDisposable
         rawDuty255 = 0;
         if (_readPort is null || _writePort is null) return false;
 
-        DrainOutputBuffer();
-        if (!WaitInputBufferEmpty()) return false;
+        if (!WaitEcBusIdleForCommand()) return false;
         _writePort(EcCmdPort, 0x9E); // Clevo GetTempFanDuty
         if (!WaitInputBufferEmpty()) return false;
         _writePort(EcDataPort, fanIndex);
@@ -947,8 +961,7 @@ public sealed class FanControlEngine : IDisposable
     private bool WriteEcFanDutyCommand(byte fanId, byte rawDuty)
     {
         if (_writePort is null) return false;
-        DrainOutputBuffer();
-        if (!WaitInputBufferEmpty()) return false;
+        if (!WaitEcBusIdleForCommand()) return false;
         _writePort(EcCmdPort, 0x99);
         if (!WaitInputBufferEmpty()) return false;
         _writePort(EcDataPort, fanId);
@@ -978,8 +991,7 @@ public sealed class FanControlEngine : IDisposable
                 // Clevo SetFanDutyAuto: cmd 0x99, data 0xFF, data fanId
                 foreach (byte fanId in new byte[] { 1, gpuFanId })
                 {
-                    DrainOutputBuffer();
-                    if (!WaitInputBufferEmpty()) continue;
+                    if (!WaitEcBusIdleForCommand()) continue;
                     _writePort(EcCmdPort, 0x99);
                     if (!WaitInputBufferEmpty()) continue;
                     _writePort(EcDataPort, 0xFF);
@@ -1000,16 +1012,20 @@ public sealed class FanControlEngine : IDisposable
         _lastAppliedGpuDutyPct = -1;
     }
 
-    private void DrainOutputBuffer()
+    /// <summary>
+    /// Politely waits for Windows acpi.sys to finish any in-flight EC transaction (IBF=0 &amp; OBF=0) instead of stealing OBF bytes.
+    /// </summary>
+    private bool WaitEcBusIdleForCommand()
     {
-        if (_readPort is null) return;
-        for (int i = 0; i < 12; i++)
+        if (_readPort is null) return false;
+        for (int i = 0; i < 1200; i++)
         {
-            if ((_readPort(EcCmdPort) & 0x01) != 0)
-                _ = _readPort(EcDataPort);
-            else
-                break;
+            byte st = _readPort(EcCmdPort);
+            if ((st & 0x03) == 0)
+                return true;
+            Thread.SpinWait(35);
         }
+        return false;
     }
 
     private bool WaitInputBufferEmpty()
