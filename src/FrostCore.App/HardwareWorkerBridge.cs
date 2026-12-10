@@ -40,6 +40,7 @@ public static class HardwareWorkerServer
         public bool LatestOnAcPower = true;
         public DateTime LastCaptureUtc = DateTime.MinValue;
         public int EcPollInFlight;
+        public volatile bool HwReady;
     }
 
     public static async Task RunHeadlessAsync(int parentUiPid = 0)
@@ -63,41 +64,45 @@ public static class HardwareWorkerServer
         bool pawnAlreadyInstalled = PawnIoBootstrapper.IsDriverDevicePresent();
 
         var initDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool hwReady = false;
         _ = Task.Run(() =>
         {
             try
             {
                 PawnIoBootstrapper.EnsurePawnIoReady();
 
-                TelemetrySnapshot initSnap;
+                // Initialize outside state.Sync so NamedPipe IPC 'tick' calls never block or time out during 3s sensor discovery!
+                hardware.Initialize();
+                fans.Initialize();
+                lighting.Initialize();
+
+                FrostCoreConfig cfgCopy;
+                lock (state.Sync) { cfgCopy = state.Config; }
+
+                TelemetrySnapshot initSnap = hardware.CaptureSnapshot(cfgCopy);
                 lock (state.Sync)
                 {
-                    hardware.Initialize();
-                    fans.Initialize();
-                    lighting.Initialize();
-                    initSnap = hardware.CaptureSnapshot(state.Config);
                     state.LatestCpuTempC = initSnap.Cpu.PackageTempC;
                     state.LatestGpuTempC = initSnap.Gpu.TempC;
                     state.LatestOnAcPower = initSnap.OnAcPower;
                     state.LastCaptureUtc = DateTime.UtcNow;
                 }
-                // Perform up to 2 quick verified polls if first hit contention so Tick #1 already has non-zero RPMs
-                fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
+
+                fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, cfgCopy);
                 var probeFan = new FanTelemetry();
                 fans.CopyCachedTelemetryTo(probeFan);
                 if (probeFan.CpuFanRpm == 0 || probeFan.GpuFanRpm == 0)
                 {
                     Thread.Sleep(60);
-                    fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, state.Config);
+                    fans.PollHardwareAndControl(initSnap.Cpu.PackageTempC, initSnap.Gpu.TempC, cfgCopy);
                 }
-                hwReady = true;
+                state.HwReady = true;
                 LogWorker($"Init & first PawnIO EC fan poll completed (HasDirectEc={fans.HasClevoWmi}).");
+                MemoryOptimizer.TrimProcessWorkingSet(fullGc: true);
             }
             catch (Exception ex)
             {
                 LogWorker("Init error during hardware/EC warm-up", ex);
-                hwReady = true;
+                state.HwReady = true;
             }
             finally
             {
@@ -118,7 +123,7 @@ public static class HardwareWorkerServer
                 try
                 {
                     await Task.Delay(500, cts.Token).ConfigureAwait(false);
-                    if (hwReady)
+                    if (state.HwReady)
                         _ = TriggerSingleFlightEcPoll(state, hardware, fans, lighting);
                 }
                 catch (OperationCanceledException)
@@ -273,6 +278,26 @@ public static class HardwareWorkerServer
             {
                 case "tick":
                 {
+                    if (!state.HwReady)
+                    {
+                        lock (state.Sync)
+                        {
+                            if (req?["cfg"] is JsonNode cfgWarm)
+                            {
+                                var incoming = cfgWarm.Deserialize<FrostCoreConfig>();
+                                if (incoming is not null) state.Config = incoming;
+                            }
+                        }
+                        return JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            warmingUp = true,
+                            snapshot = new TelemetrySnapshot { IsElevated = true },
+                            pulseRunning = false,
+                            pulseStatus = ""
+                        });
+                    }
+
                     TelemetrySnapshot snap;
                     lock (state.Sync)
                     {
@@ -295,6 +320,7 @@ public static class HardwareWorkerServer
                     return JsonSerializer.Serialize(new
                     {
                         ok = true,
+                        warmingUp = false,
                         snapshot = snap,
                         pulseRunning = hardware.IsPulseTestRunning,
                         pulseStatus = hardware.PulseTestStatus

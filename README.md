@@ -81,8 +81,8 @@
 
 ### 方式一：下载免安装便携版（推荐 · 提供双版本按需选择）
 1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载对应压缩包并解压到任意目录：
-   * 🟢 **`FrostCore-v1.0.6-win-x64-Full.zip`（免环境完整版 · 约 72 MB，首次使用 / 纯净系统推荐）**：已内置完整 `.NET 8` 运行时与签名驱动，**无需安装 `.NET` 环境**，解压直接打开；
-   * ⚡ **`FrostCore-v1.0.6-win-x64-Lite.zip`（轻量更新版 · 约 5.7 MB，老用户升级推荐）**：需系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)。
+   * 🟢 **`FrostCore-v1.0.7-win-x64-Full.zip`（免环境完整版 · 约 26 MB，首次使用 / 纯净系统强烈推荐）**：已内置裁剪优化版 `.NET 8` 运行时与签名驱动，**无需安装任何 `.NET` 环境**，解压直接打开；
+   * ⚡ **`FrostCore-v1.0.7-win-x64-Lite.zip`（轻量更新版 · 约 5.5 MB，老用户升级推荐）**：需系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)。
 2. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
 
 ### 方式二：从源码编译
@@ -112,7 +112,7 @@ FrostCore/
 │   ├── FrostCore.Hardware/      # CPU/GPU/内存遥测、MSR 降压与功耗墙、SMM 睿频守护、NVML+NVAPI 显卡控制
 │   ├── FrostCore.FanControl/    # 蓝天 Ring-0 EC 礼貌仲裁双风扇读写、非对称滤波防抖温控引擎与高温保护
 │   ├── FrostCore.Lighting/      # 蓝天三分区 RGB 键盘灯控、Thermal RGB 温度渐变与闲置自动熄灯引擎
-│   └── FrostCore.App/           # .NET 8 WPF + WebView2 暗黑桌面端、单实例托盘管理、免 UAC 任务计划自启与 --worker 守护入口
+│   └── FrostCore.App/           # 零 WPF 纯轻量无边框暗黑桌面端、托盘自动休眠 WebView2 宿主、免 UAC 任务计划自启与 --worker 守护入口
 ├── FrostCore.sln                # Visual Studio 2022 / .NET 8 解决方案
 ├── 启动冰核 FrostCore.cmd        # 便携一键启动脚本
 ├── LICENSE                      # GNU GPL v3.0 开源许可证

@@ -296,3 +296,31 @@ public static class DiagnosticBundleExporter
         s.Write(bytes, 0, bytes.Length);
     }
 }
+
+public static class MemoryOptimizer
+{
+    [System.Runtime.InteropServices.DllImport("psapi.dll", ExactSpelling = true)]
+    private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+    /// <summary>
+    /// Compacts managed LOH/SOH heaps and releases unused cold pages back to the OS working set.
+    /// </summary>
+    public static void TrimProcessWorkingSet(bool fullGc = true)
+    {
+        try
+        {
+            if (fullGc)
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(1, GCCollectionMode.Forced, blocking: false);
+            }
+            _ = EmptyWorkingSet(System.Diagnostics.Process.GetCurrentProcess().Handle);
+        }
+        catch
+        {
+            // Ignore working-set trim errors
+        }
+    }
+}

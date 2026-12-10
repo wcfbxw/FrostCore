@@ -1,6 +1,6 @@
 # FrostCore（冰核）技术架构与底层工程实现说明
 
-本文档说明 **FrostCore（冰核）v1.0.6** 的进程权限隔离架构、底层硬件寄存器与驱动 API 映射、内核 `acpi.sys` 同步三级 EC 通信机制以及 `boot.lock` 防蓝屏安全状态机设计。
+本文档说明 **FrostCore（冰核）v1.0.7** 的进程权限隔离架构、零 WPF 低内存托盘休眠宿主、底层硬件寄存器与驱动 API 映射、内核 `acpi.sys` 同步三级 EC 通信机制以及 `boot.lock` 防蓝屏安全状态机设计。
 
 ---
 
@@ -8,7 +8,7 @@
 
 1. **前后端权限解耦与微软 WHQL 签名驱动合规（彻底淘汰 `WinRing0`）**：
    * **`FrostCore.exe --worker`（高权限无界面硬件守护引擎）**：唯一持有 `PawnIO` WHQL 签名驱动句柄、安全 EC/MSR 模块与 NVML/NVAPI 控制上下文的后台常驻进程。首次启动通过 `PawnIoBootstrapper` 自动校验签名并静默部署 `PawnIO.sys`，**全程零 `WinRing0`（`FrostCore.sys`）释放**，100% 兼容火绒 6.0「漏洞驱动拦截」、Microsoft Defender 易受攻击驱动黑名单及 Windows 11 内核隔离（HVCI）。
-   * **`FrostCore.exe`（桌面 UI 与系统托盘，普通用户桌面会话）**：基于 `.NET 8 WPF + WebView2` 渲染高帧率极客暗黑界面，通过本地多客户端命名管道（`\\.\pipe\FrostCore_HardwareWorker_v5`）与后台守护进程异步通信，并采用全局 `Local\FrostCore_UI_ShowWindow_v6` 事件保证单实例唤醒与托盘秒开。
+   * **`FrostCore.exe`（零 WPF 纯轻量原生窗口 + 按需休眠 WebView2，普通用户桌面会话）**：直接以原生 Win32/WinForms 无边框暗黑窗口（支持 Win11 DWM 原生圆角与八方向缩放）承载 `WebView2`，彻底剔除整套 `WPF` 冗余引擎；开机静默自启（`--autostart`）不拉起浏览器进程（`0 MB` 渲染内存），日常关闭到系统托盘满 `12 秒` 自动卸载释放全部 `msedgewebview2.exe` 子进程（省去约 `410 MB` 内存并清零后台 GPU 与磁盘读写），通过 `Local\FrostCore_UI_ShowWindow_v6` 事件保证单实例唤醒与托盘秒开。
    * **免 UAC 双通道开机自启（`AutoStartManager`）**：通过 Windows 任务计划程序分别注册 `Highest` 权限后台守护任务（`FrostCore_Worker_AutoStart`）与当前桌面交互用户任务（`FrostCore_UI_AutoStart`），既避免开机弹出 UAC 提示框，又确保托盘图标稳定显示在用户交互桌面（`WinSta0\Default`）。
 2. **草稿态安全交互（Draft-until-Apply）**：
    * 前端 `02 处理器调校`、`03 显卡与曲线`、`04 风道温控`、`05 背光矩阵`、`06 系统设置` 五大配置页全部维护已提交基线快照（Committed Baseline）。用户拖动滑块或曲线节点仅改变草稿预览，必须显式点击“应用”才通过 IPC 下发至 `--worker` 并落盘；未点击应用切换标签页将自动丢弃草稿并回滚原配置。
