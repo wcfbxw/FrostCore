@@ -54,7 +54,7 @@
 ### 4. 🌀 04 风道温控 —— 内核 `acpi.sys` 同步双风扇独立曲线与静音防抖算法
 * **零杀软拦截 & 零 EC 端口竞争架构（彻底根除 `ACPI Event 15` 与热键误触发）**：
   * CPU 传感器底层升级 `LibreHardwareMonitorLib 0.9.6` + 微软 WHQL 数字签名 **`PawnIO`** 只读 MSR 模块，100% 兼容 **火绒 6.0「漏洞驱动拦截」、Defender 驱动黑名单及 Windows 11 内存完整性 (HVCI)**；
-  * 蓝天双风扇转速读取与占空比控制 **100% 走 Windows 内核 `acpi.sys` 原生锁同步的 `CLEVO_GET` ACPI-WMI 通道（零 `0x62/0x66` 裸端口抢占）**，结合 `1.2s` 低频采样与事件驱动写入，从根源上杜绝裸写 EC 端口引发的 `ACPI ID=15` 字节错位、自动飞行模式（`_Q54`）或合盖睡眠（`_Q15`）误触发。
+  * 蓝天双风扇转速读取与占空比控制 **100% 走 Windows 内核 `acpi.sys` 原生锁同步的三级直连通道（`advapi32!WmiOpenBlock` 内核 GUID 直连 + `AcpiBridge` DCHU 桥接 + `CLEVO_GET` 兜底，零 `0x62/0x66` 裸端口抢占）**，卸载官方 Control Center 3.0 后照常工作，从根源上杜绝裸写 EC 端口引发的 `ACPI ID=15` 字节错位、自动飞行模式（`_Q54`）或合盖睡眠（`_Q15`）误触发。
 * **CPU & GPU 双独立 5 节点可拖拽温控曲线**：
   * 顶部一键切换 **只调 CPU / 只调 GPU** 独立曲线拖拽，搭配 **`-15%` ～ `+15%`** 极简转速偏移胶囊与一键强冷（Max Fan）开关；
   * 顶部全局 **静音 / 冰核 / 极速** 风道预设仅切换散热风量策略，绝不暗中篡改或压低用户的 CPU/GPU 频率设定。
@@ -80,7 +80,7 @@
 ## 🚀 快速开始
 
 ### 方式一：下载免安装便携版（推荐）
-1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.5-win-x64.zip` 并解压到任意英文或常规目录。
+1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.6-win-x64.zip` 并解压到任意英文或常规目录。
 2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0) 与 Windows 10/11 自带的 **Microsoft Edge WebView2 Runtime**。
 3. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
 

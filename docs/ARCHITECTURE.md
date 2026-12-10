@@ -1,6 +1,6 @@
 # FrostCore（冰核）技术架构与底层工程实现说明
 
-本文档说明 **FrostCore（冰核）v1.0.5** 的进程权限隔离架构、底层硬件寄存器与驱动 API 映射、内核 `acpi.sys` 同步 EC 机制以及 `boot.lock` 防蓝屏安全状态机设计。
+本文档说明 **FrostCore（冰核）v1.0.6** 的进程权限隔离架构、底层硬件寄存器与驱动 API 映射、内核 `acpi.sys` 同步三级 EC 通信机制以及 `boot.lock` 防蓝屏安全状态机设计。
 
 ---
 
@@ -46,7 +46,7 @@
 
 1. **100% 内核 `acpi.sys` 锁同步的 `CLEVO_GET` 通信（彻底禁绝 `0x62 / 0x66` 裸端口竞争）**：
    * 任何绕过 `acpi.sys` 直接读写 `0x62/0x66` 的驱动（哪怕等待 `IBF/OBF=0`）都无法持有 Windows `acpi.sys` 内部的 `ACPIEC` 自旋锁，在长时间运行中仍可能与 `acpi.sys` 的 `0x84` SCI 中断查询（`_Qxx`）发生微秒级字节错位，导致风扇占空比字节（如 `0x54 = 33%`）被误认为 `_Q54`（飞行模式）或 `_Q15`（睡眠）；
-   * FrostCore v1.0.5 完全移除对 `0x62/0x66` 端口的直接访问，将 `GetFan12RPM`、`GetFan34RPM`、自适应分帧 `SetH2RAMIndex + WritetH2RAM`（`18ms` 间隔规避早期蓝天 DSDT `SCMD Case 0x68` 连续四写覆盖副风扇指令的固件缺陷）/ `SetFanDuty`、`SetFanAutoDuty` 与键盘背光 `SetKBLED` 统一收敛至进程内单一互斥锁 `EcBusSync.Gate`，全部交由 Windows `acpi.sys` AML 解释器在内核 `EmbeddedControl` 锁保护下串行执行，并采用 `1.2s` 低频采样 + 占空比变化驱动下发 + 高温 `15s` 最小保持期，兼顾双涡轮精准响应与 100% 总线安全。
+   * FrostCore v1.0.6 完全移除对 `0x62/0x66` 端口的直接访问，通过 `ClevoKernelWmiClient` 提供三级内核同步通道（Tier 1: `advapi32!WmiOpenBlock` 直连 `wmiacpi.sys` GUID `{ABBC0F6D-8EA1-11D1-00A0-C90629100000}`，彻底摆脱对官方控制中心 `CLEVO_GET` MOF 类名的依赖；Tier 2: 动态桥接系统已装 64 位 `InsydeDCHU.dll -> AcpiBridge.sys -> \_SB.DCHU._DSM`；Tier 3: `root\WMI:CLEVO_GET` 兜底），同时支持 `GetFan12RPM (0x70)` 与 `Package 12 (0x0C)` 256 字节实时遥测帧及 eSPI/LPC 自适应双路径控速，统一收敛至进程内单一互斥锁 `EcBusSync.Gate`，全部交由 Windows `acpi.sys` AML 解释器在内核 `EmbeddedControl` 锁保护下串行执行。
 2. **CPU & GPU 双独立 5 节点前馈曲线与防猎振滤波**：
    * 默认静音优化拐点：CPU `[≤55, 65, 74, 82, 90]°C -> [22, 34, 54, 76, 100]%`，GPU `[≤52, 62, 70, 78, 85]°C -> [22, 35, 56, 78, 100]%`（兼容蓝天 EC `26%` 硬件起转下限，待机转速稳定在 `~1650 - 1785 RPM`）；
    * **非对称热容 EMA 滤波 + `[-3%, +2%]` 死区 + 升速后 `4.5s` 保持期 + `±4%/s` 斜率限制**，消除短时突发负载导致的风扇呼吸声。

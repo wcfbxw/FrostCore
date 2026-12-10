@@ -25,8 +25,8 @@ public sealed class FanControlEngine : IDisposable
     private bool _hasClevoEc;
     private bool _probeDumped;
     private bool _gpuUsesFan3;
+    private bool _usePkg12Telemetry;
     private bool? _supportsWmiH2RamMailbox;
-    private ManagementObject? _clevoWmi;
 
     private string _boardModel = "Standard PC";
     private string _biosVersion = "--";
@@ -72,7 +72,7 @@ public sealed class FanControlEngine : IDisposable
 
         ProbeBoardAndFirmware();
         BindClevoAcpiWmiIfAvailable();
-        FrostLogger.Info("FanEC", $"Initialized FanControlEngine: Board='{_boardModel}', BIOS={_biosVersion}, EC={_ecVersion}, IsClevo={_isClevoBoard}, Elevated={_isElevated}, HasKernelSyncedWmiEc={_hasClevoEc}");
+        FrostLogger.Info("FanEC", $"Initialized FanControlEngine: Board='{_boardModel}', BIOS={_biosVersion}, EC={_ecVersion}, IsClevo={_isClevoBoard}, Elevated={_isElevated}, HasKernelSyncedWmiEc={_hasClevoEc}, Transport='{ClevoKernelWmiClient.Shared.TransportDescription}', Probe='{ClevoKernelWmiClient.Shared.LastProbeDiagnostic}'");
 
         lock (_snapshotLock)
         {
@@ -160,6 +160,11 @@ public sealed class FanControlEngine : IDisposable
 
         if (!_hasClevoEc)
         {
+            if (!_probeDumped)
+            {
+                _probeDumped = true;
+                WriteDiagnosticProbeSnapshot(ok12: false, okPkg12: false, rpm12: 0, raw1: 0, raw2: 0, raw3: 0, rawCpuRpm: 0, rawGpuRpm: 0, startupCpuDutyPct: null, startupGpuDutyPct: null);
+            }
             next.ControlModeText = "主板自动温控";
             lock (_snapshotLock) { _cachedSnapshot = next; }
             return;
@@ -646,142 +651,74 @@ public sealed class FanControlEngine : IDisposable
     private void BindClevoAcpiWmiIfAvailable()
     {
         if (!_isElevated) return;
-        if (_hasClevoEc && _clevoWmi is not null) return;
+        if (_hasClevoEc && ClevoKernelWmiClient.Shared.IsConnected) return;
 
-        lock (EcBusSync.Gate)
+        if (ClevoKernelWmiClient.Shared.EnsureConnected())
         {
-            try
-            {
-                _clevoWmi?.Dispose();
-                _clevoWmi = AcquireClevoWmiInstance();
-                if (_clevoWmi is not null)
-                {
-                    _isClevoBoard = true;
-                    _hasClevoEc = true;
-                }
-            }
-            catch (Exception ex)
-            {
-                FrostLogger.Warn("FanEC", $"CLEVO_GET WMI bind warning: {ex.Message}");
-                _hasClevoEc = false;
-            }
+            _isClevoBoard = true;
+            _hasClevoEc = true;
+            _probeDumped = false; // Dump fresh probe once connected
+        }
+        else
+        {
+            _hasClevoEc = false;
         }
     }
 
-    private static ManagementObject? AcquireClevoWmiInstance()
+    private bool IsLpcH2RamMapped()
     {
-        try
-        {
-            var opts = new System.Management.EnumerationOptions
-            {
-                Timeout = TimeSpan.FromMilliseconds(1200),
-                ReturnImmediately = false
-            };
-            using var searcher = new ManagementObjectSearcher(
-                new ManagementScope(@"root\WMI"),
-                new ObjectQuery("SELECT * FROM CLEVO_GET"),
-                opts);
+        if (_supportsWmiH2RamMailbox.HasValue)
+            return _supportsWmiH2RamMailbox.Value;
 
-            foreach (ManagementObject inst in searcher.Get())
-            {
-                return inst;
-            }
-        }
-        catch
-        {
-            // Not elevated or non-Clevo board
-        }
-        return null;
-    }
-
-    private bool TryInvokeClevoWmiGetter(string methodName, out uint data)
-    {
-        data = 0;
+        // Verify LPC H2RAM (0xFF700100) is genuinely mapped to EC SRAM before ever using WritetH2RAM (0x75).
+        // On 12th+ Gen eSPI platforms (e.g. NH5xJNX), 0xFF700100 is unmapped (0xFFFFFFFF or 0x80000002), so we cleanly skip H2RAM and use SetFanDuty (0x68).
         lock (EcBusSync.Gate)
         {
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                try
-                {
-                    _clevoWmi ??= AcquireClevoWmiInstance();
-                    if (_clevoWmi is null) return false;
-
-                    using ManagementBaseObject? outParams = _clevoWmi.InvokeMethod(methodName, null, null);
-                    if (outParams?["Data"] is not null)
-                    {
-                        data = Convert.ToUInt32(outParams["Data"]);
-                        return true;
-                    }
-                    return false;
-                }
-                catch
-                {
-                    try { _clevoWmi?.Dispose(); } catch { }
-                    _clevoWmi = null;
-                }
-            }
-        }
-        return false;
-    }
-
-    private bool TryInvokeClevoWmiSetter(string methodName, uint argData, out ushort returnCode)
-    {
-        returnCode = 0xFFFF;
-        lock (EcBusSync.Gate)
-        {
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                try
-                {
-                    _clevoWmi ??= AcquireClevoWmiInstance();
-                    if (_clevoWmi is null) return false;
-
-                    using ManagementBaseObject inParams = _clevoWmi.GetMethodParameters(methodName);
-                    inParams["Data"] = argData;
-                    using ManagementBaseObject? outParams = _clevoWmi.InvokeMethod(methodName, inParams, null);
-                    if (outParams?["Data1"] is not null)
-                    {
-                        returnCode = Convert.ToUInt16(outParams["Data1"]);
-                    }
-                    return true;
-                }
-                catch
-                {
-                    try { _clevoWmi?.Dispose(); } catch { }
-                    _clevoWmi = null;
-                }
-            }
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Sends a single EC mailbox command (FCMD=0xF8, FDAT=0xF9, FBUF=0xFA) atomically via CLEVO_GET SetH2RAMIndex(0x6B) + WritetH2RAM(0x75).
-    /// Avoids Clevo DSDT SCMD Case 0x68's back-to-back 4-fan overwrite bug where Fan 2 (GPU) duty gets clobbered before the EC 1ms loop latches it,
-    /// while remaining 100% synchronized inside Windows acpi.sys's EmbeddedControl lock.
-    /// </summary>
-    private bool TryWriteEcMailboxViaWmiH2Ram(byte fcmd, byte fdat, byte fbuf)
-    {
-        if (_supportsWmiH2RamMailbox == false)
-            return false;
-
-        lock (EcBusSync.Gate)
-        {
-            // INDX = offset 0x00F8 (FCMD..FBF1), width code 0x0002 (1 << 2 = 4 bytes)
-            if (!TryInvokeClevoWmiSetter("SetH2RAMIndex", 0x000200F8u, out ushort idxRc) || idxRc == 0xFF)
+            if (!ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodSetH2RamIndex, "SetH2RAMIndex", 0x000200D0u, out ushort idxRc) ||
+                idxRc is 0xFF or 0xFFFF)
             {
                 _supportsWmiH2RamMailbox = false;
                 return false;
             }
 
-            uint payload = fcmd | ((uint)fdat << 8) | ((uint)fbuf << 16);
-            if (!TryInvokeClevoWmiSetter("WritetH2RAM", payload, out ushort wrRc) || wrRc == 0xFF)
+            if (!ClevoKernelWmiClient.Shared.TryGetUInt32(ClevoKernelWmiClient.MethodGetH2RamData, "GetH2RAMData", out uint h2Rpm) ||
+                h2Rpm is 0u or 0xFFFFFFFFu or 0x80000002u)
             {
                 _supportsWmiH2RamMailbox = false;
                 return false;
             }
 
             _supportsWmiH2RamMailbox = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Sends a single EC mailbox command (FCMD=0xF8, FDAT=0xF9, FBUF=0xFA) atomically via SetH2RAMIndex(0x6B) + WritetH2RAM(0x75)
+    /// on verified LPC H2RAM Clevo boards (e.g. P7xxTM1) where SCMD Case 0x68's back-to-back 4-fan write clobbers Fan 2 (GPU) duty.
+    /// </summary>
+    private bool TryWriteEcMailboxViaWmiH2Ram(byte fcmd, byte fdat, byte fbuf)
+    {
+        if (!IsLpcH2RamMapped())
+            return false;
+
+        lock (EcBusSync.Gate)
+        {
+            if (!ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodSetH2RamIndex, "SetH2RAMIndex", 0x000200F8u, out ushort idxRc) ||
+                idxRc == 0xFF)
+            {
+                _supportsWmiH2RamMailbox = false;
+                return false;
+            }
+
+            uint payload = fcmd | ((uint)fdat << 8) | ((uint)fbuf << 16);
+            if (!ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodWriteH2Ram, "WritetH2RAM", payload, out ushort wrRc) ||
+                wrRc == 0xFF)
+            {
+                _supportsWmiH2RamMailbox = false;
+                return false;
+            }
+
             return true;
         }
     }
@@ -794,71 +731,101 @@ public sealed class FanControlEngine : IDisposable
         int rawGpuRpm = 0;
         ushort raw1 = 0, raw2 = 0, raw3 = 0;
         uint rpm12 = 0, rpm34 = 0;
+        bool ok12 = false;
+        bool okPkg12 = false;
+        int? liveCpuDutyPct = null;
+        int? liveGpuDutyPct = null;
 
-        bool ok12 = TryInvokeClevoWmiGetter("GetFan12RPM", out rpm12);
-        if (ok12)
+        // Path A: Fast zero-command GetFan12RPM (MethodId 0x70)
+        if (!_usePkg12Telemetry)
         {
-            // Verified in Clevo DSDT GCMD Case 0x70: Bits 15:0 = Fan 1 (CPU), Bits 31:16 = Fan 2 (GPU1)
-            raw1 = (ushort)(rpm12 & 0xFFFFu);
-            raw2 = (ushort)((rpm12 >> 16) & 0xFFFFu);
-            rawCpuRpm = RawTachToRpm(raw1);
-            if (!_gpuUsesFan3)
-                rawGpuRpm = RawTachToRpm(raw2);
-        }
-
-        if (_gpuUsesFan3 || (rawGpuRpm == 0 && gpuTempC >= 54.0))
-        {
-            if (TryInvokeClevoWmiGetter("GetFan34RPM", out rpm34))
+            ok12 = ClevoKernelWmiClient.Shared.TryGetUInt32(ClevoKernelWmiClient.MethodGetFan12Rpm, "GetFan12RPM", out rpm12);
+            if (ok12 && rpm12 is not (0u or 0xFFFFFFFFu or 0x80000002u))
             {
-                raw3 = (ushort)(rpm34 & 0xFFFFu);
-                int fan3Rpm = RawTachToRpm(raw3);
-                if (fan3Rpm > 0)
+                raw1 = (ushort)(rpm12 & 0xFFFFu);
+                raw2 = (ushort)((rpm12 >> 16) & 0xFFFFu);
+                rawCpuRpm = RawTachToRpm(raw1);
+                if (!_gpuUsesFan3)
+                    rawGpuRpm = RawTachToRpm(raw2);
+            }
+
+            if (_gpuUsesFan3 || (rawGpuRpm == 0 && gpuTempC >= 54.0))
+            {
+                if (ClevoKernelWmiClient.Shared.TryGetUInt32(ClevoKernelWmiClient.MethodGetFan34Rpm, "GetFan34RPM", out rpm34) &&
+                    rpm34 is not (0u or 0xFFFFFFFFu or 0x80000002u))
                 {
-                    _gpuUsesFan3 = true;
-                    rawGpuRpm = fan3Rpm;
+                    raw3 = (ushort)(rpm34 & 0xFFFFu);
+                    int fan3Rpm = RawTachToRpm(raw3);
+                    if (fan3Rpm > 0)
+                    {
+                        _gpuUsesFan3 = true;
+                        rawGpuRpm = fan3Rpm;
+                    }
                 }
             }
         }
 
-        int? startupCpuDutyPct = null;
-        int? startupGpuDutyPct = null;
+        // Path B: Universal Package 12 (MethodId 0x0C, DEVT/PNVT 256-byte live telemetry frame) for modern DCHU / eSPI Clevo models (e.g. NH5xJNX)
+        if (_usePkg12Telemetry || (rawCpuRpm == 0 && rawGpuRpm == 0))
+        {
+            if (ClevoKernelWmiClient.Shared.TryGetBuffer(ClevoKernelWmiClient.MethodGetEcLiveInfoPkg12, "GetECLiveInfo", out byte[] pkg12) &&
+                pkg12.Length >= 25)
+            {
+                okPkg12 = true;
+                ushort p1 = (ushort)((pkg12[2] << 8) | pkg12[3]);
+                ushort p2 = (ushort)((pkg12[4] << 8) | pkg12[5]);
+                ushort p3 = (ushort)((pkg12[6] << 8) | pkg12[7]);
+
+                int cRpm = RawTachToRpm(p1);
+                int g1Rpm = RawTachToRpm(p2);
+                int g2Rpm = RawTachToRpm(p3);
+
+                if (cRpm > 0 || g1Rpm > 0 || g2Rpm > 0)
+                {
+                    if (rawCpuRpm == 0 && rawGpuRpm == 0)
+                        _usePkg12Telemetry = true;
+
+                    raw1 = p1;
+                    raw2 = p2;
+                    raw3 = p3;
+                    rawCpuRpm = cRpm;
+                    if (g1Rpm == 0 && g2Rpm > 0)
+                    {
+                        _gpuUsesFan3 = true;
+                        rawGpuRpm = g2Rpm;
+                    }
+                    else
+                    {
+                        rawGpuRpm = _gpuUsesFan3 ? g2Rpm : g1Rpm;
+                    }
+                }
+
+                byte dCpu = pkg12[16];
+                byte dGpu = _gpuUsesFan3 ? pkg12[22] : pkg12[19];
+                if (dCpu is > 0 and <= 255)
+                    liveCpuDutyPct = Math.Clamp((int)Math.Round(dCpu * 100.0 / 255.0), 1, 100);
+                if (dGpu is > 0 and <= 255)
+                    liveGpuDutyPct = Math.Clamp((int)Math.Round(dGpu * 100.0 / 255.0), 1, 100);
+            }
+        }
 
         if (!_probeDumped)
         {
             _probeDumped = true;
-            // Read Fan1Info/Fan2Info ONCE at startup for diagnostic dump only (zero ongoing AML Sleep(5ms) polling!)
-            if (TryInvokeClevoWmiGetter("Fan1Info", out uint f1Info))
+            if (liveCpuDutyPct is null &&
+                ClevoKernelWmiClient.Shared.TryGetUInt32(ClevoKernelWmiClient.MethodFan1Info, "Fan1Info", out uint f1Info))
             {
                 byte d1 = (byte)(f1Info & 0xFFu);
-                if (d1 < 255) startupCpuDutyPct = d1 == 0 ? 0 : Math.Clamp((int)Math.Round(d1 * 100.0 / 255.0), 1, 100);
+                if (d1 < 255) liveCpuDutyPct = d1 == 0 ? 0 : Math.Clamp((int)Math.Round(d1 * 100.0 / 255.0), 1, 100);
             }
-            if (TryInvokeClevoWmiGetter("Fan2Info", out uint f2Info))
+            if (liveGpuDutyPct is null &&
+                ClevoKernelWmiClient.Shared.TryGetUInt32(ClevoKernelWmiClient.MethodFan2Info, "Fan2Info", out uint f2Info))
             {
                 byte d2 = (byte)(f2Info & 0xFFu);
-                if (d2 < 255) startupGpuDutyPct = d2 == 0 ? 0 : Math.Clamp((int)Math.Round(d2 * 100.0 / 255.0), 1, 100);
+                if (d2 < 255) liveGpuDutyPct = d2 == 0 ? 0 : Math.Clamp((int)Math.Round(d2 * 100.0 / 255.0), 1, 100);
             }
 
-            try
-            {
-                var diag = new
-                {
-                    Provider = "Clevo Kernel-Synchronized ACPI-WMI (CLEVO_GET)",
-                    DirectPort62_66Access = false,
-                    SupportsWmiH2RamMailbox = _supportsWmiH2RamMailbox,
-                    Board = _boardModel,
-                    Bios = _biosVersion,
-                    Ec = _ecVersion,
-                    OkGetFan12Rpm = ok12,
-                    RawGetFan12Rpm = $"0x{rpm12:X8} (Fan1=0x{raw1:X4}->{rawCpuRpm}RPM, Fan2=0x{raw2:X4}->{rawGpuRpm}RPM)",
-                    RawFan3Tach = $"0x{raw3:X4}",
-                    InitialCpuDutyPct = startupCpuDutyPct,
-                    InitialGpuDutyPct = startupGpuDutyPct
-                };
-                File.WriteAllText(
-                    Path.Combine(ConfigStore.DataDirectory, "fan_probe.json"),
-                    JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
-            }
-            catch { }
+            WriteDiagnosticProbeSnapshot(ok12, okPkg12, rpm12, raw1, raw2, raw3, rawCpuRpm, rawGpuRpm, liveCpuDutyPct, liveGpuDutyPct);
         }
 
         fan.CpuFanRpm = FilterRpm(rawCpuRpm, ref _lastValidCpuRpm, ref _missedCpuReads, ref _pendingCpuSpikeRpm);
@@ -871,9 +838,47 @@ public sealed class FanControlEngine : IDisposable
         }
         else
         {
-            fan.CpuFanDutyPercent = ResolveDutyPercent(startupCpuDutyPct, fan.CpuFanRpm, ref _lastValidCpuDuty);
-            fan.GpuFanDutyPercent = ResolveDutyPercent(startupGpuDutyPct, fan.GpuFanRpm, ref _lastValidGpuDuty);
+            fan.CpuFanDutyPercent = ResolveDutyPercent(liveCpuDutyPct, fan.CpuFanRpm, ref _lastValidCpuDuty);
+            fan.GpuFanDutyPercent = ResolveDutyPercent(liveGpuDutyPct, fan.GpuFanRpm, ref _lastValidGpuDuty);
         }
+    }
+
+    private void WriteDiagnosticProbeSnapshot(
+        bool ok12,
+        bool okPkg12,
+        uint rpm12,
+        ushort raw1,
+        ushort raw2,
+        ushort raw3,
+        int rawCpuRpm,
+        int rawGpuRpm,
+        int? startupCpuDutyPct,
+        int? startupGpuDutyPct)
+    {
+        try
+        {
+            var diag = new
+            {
+                Provider = ClevoKernelWmiClient.Shared.TransportDescription,
+                ProbeDiagnostic = ClevoKernelWmiClient.Shared.LastProbeDiagnostic,
+                DirectPort62_66Access = false,
+                UsesPkg12Telemetry = _usePkg12Telemetry,
+                SupportsWmiH2RamMailbox = _supportsWmiH2RamMailbox,
+                Board = _boardModel,
+                Bios = _biosVersion,
+                Ec = _ecVersion,
+                OkGetFan12Rpm = ok12,
+                OkGetEcLiveInfoPkg12 = okPkg12,
+                RawGetFan12Rpm = $"0x{rpm12:X8} (Fan1=0x{raw1:X4}->{rawCpuRpm}RPM, Fan2=0x{raw2:X4}->{rawGpuRpm}RPM)",
+                RawFan3Tach = $"0x{raw3:X4}",
+                InitialCpuDutyPct = startupCpuDutyPct,
+                InitialGpuDutyPct = startupGpuDutyPct
+            };
+            File.WriteAllText(
+                Path.Combine(ConfigStore.DataDirectory, "fan_probe.json"),
+                JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
     }
 
     private static int ResolveDutyPercent(int? ecDutyPct, int rpm, ref int lastValidDuty)
@@ -917,11 +922,16 @@ public sealed class FanControlEngine : IDisposable
         byte rawCpuByte = (byte)Math.Clamp((int)Math.Round(cpuPct * 255.0 / 100.0), 42, 255);
         byte rawGpuByte = (byte)Math.Clamp((int)Math.Round(gpuPct * 255.0 / 100.0), 42, 255);
 
-        bool applied = false;
+        // Universal SetFanDuty (MethodId 0x68): sets Fan 1..4 on modern eSPI/DCHU Clevo models (e.g. NH5xJNX) and Fan 1 on legacy LPC models
+        uint packedDuty = rawCpuByte | ((uint)rawGpuByte << 8) | ((uint)rawGpuByte << 16) | ((uint)rawGpuByte << 24);
+        bool applied = ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodSetFanDuty, "SetFanDuty", packedDuty, out _);
 
-        // Primary path: single-fan paced CLEVO_GET H2RAM mailbox writes (18ms apart so EC 1ms firmware loop latches Fan 1 AND Fan 2 reliably)
-        if (TryWriteEcMailboxViaWmiH2Ram(0xC1, 0x01, rawCpuByte))
+        // On verified legacy LPC H2RAM models (e.g. P7xxTM1), also send paced per-fan mailbox commands 18ms apart
+        // so Clevo DSDT SCMD Case 0x68's back-to-back write doesn't drop Fan 2 (GPU) duty.
+        if (IsLpcH2RamMapped())
         {
+            if (applied) Thread.Sleep(18);
+            bool okFan1 = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0x01, rawCpuByte);
             Thread.Sleep(18);
             bool okFan2 = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0x02, rawGpuByte);
             if (_gpuUsesFan3)
@@ -929,14 +939,7 @@ public sealed class FanControlEngine : IDisposable
                 Thread.Sleep(18);
                 _ = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0x03, rawGpuByte);
             }
-            applied = okFan2;
-        }
-
-        // Fallback path for eSPI-only Clevo BIOSes without H2RAM 0x75: CLEVO_GET SetFanDuty (SCMD Case 0x68)
-        if (!applied)
-        {
-            uint packedDuty = rawCpuByte | ((uint)rawGpuByte << 8) | ((uint)rawGpuByte << 16) | ((uint)rawGpuByte << 24);
-            applied = TryInvokeClevoWmiSetter("SetFanDuty", packedDuty, out _);
+            applied = applied || okFan1 || okFan2;
         }
 
         if (applied)
@@ -956,16 +959,17 @@ public sealed class FanControlEngine : IDisposable
     {
         if (_hasClevoEc)
         {
-            if (_supportsWmiH2RamMailbox != false && TryWriteEcMailboxViaWmiH2Ram(0xC1, 0xFF, 0x01))
+            _ = ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodSetFanAutoDuty, "SetFanAutoDuty", 0x0Fu, out _);
+            if (IsLpcH2RamMapped())
             {
+                Thread.Sleep(18);
+                _ = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0xFF, 0x01);
                 Thread.Sleep(18);
                 _ = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0xFF, 0x02);
                 Thread.Sleep(18);
                 _ = TryWriteEcMailboxViaWmiH2Ram(0xC1, 0xFF, 0x03);
             }
-            // Also invoke SCMD Case 0x69 bitmask 0x0F as universal fallback
-            _ = TryInvokeClevoWmiSetter("SetFanAutoDuty", 0x0Fu, out _);
-            FrostLogger.Info("FanEC", "Restored motherboard EC automatic fan control via kernel-synced CLEVO_GET.");
+            FrostLogger.Info("FanEC", $"Restored motherboard EC automatic fan control via {ClevoKernelWmiClient.Shared.TransportDescription}.");
         }
 
         _weTookManualControl = false;
@@ -1022,11 +1026,6 @@ public sealed class FanControlEngine : IDisposable
         if (_weTookManualControl || _maxCoolActive || _emergencyActive)
         {
             RestoreEcAutoControl();
-        }
-        lock (EcBusSync.Gate)
-        {
-            try { _clevoWmi?.Dispose(); } catch { }
-            _clevoWmi = null;
         }
     }
 }

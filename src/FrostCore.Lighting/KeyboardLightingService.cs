@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Management;
 using System.Runtime.InteropServices;
 using FrostCore.Shared;
 
@@ -21,7 +20,6 @@ public sealed class KeyboardLightingService : IDisposable
     private bool _hasClevoKbWmi;
     private bool _wmiCircuitOpen;
     private bool _manualActivated;
-    private ManagementObject? _clevoInstance;
     private uint _lastSentLeft;
     private uint _lastSentMid;
     private uint _lastSentRight;
@@ -44,13 +42,27 @@ public sealed class KeyboardLightingService : IDisposable
             if (key is not null)
             {
                 string vendor = (key.GetValue("BaseBoardManufacturer")?.ToString() ?? "").Trim();
+                string sysVendor = (key.GetValue("SystemManufacturer")?.ToString() ?? "").Trim();
                 string prod = (key.GetValue("BaseBoardProduct")?.ToString() ?? "").Trim();
-                _hasClevoKbWmi = vendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
-                                 (string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) &&
-                                  (prod.StartsWith("P7", StringComparison.OrdinalIgnoreCase) ||
-                                   prod.StartsWith("P8", StringComparison.OrdinalIgnoreCase) ||
-                                   prod.StartsWith("PB", StringComparison.OrdinalIgnoreCase) ||
-                                   prod.StartsWith("NH", StringComparison.OrdinalIgnoreCase)));
+                _hasClevoKbWmi =
+                    vendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("CLEVO", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Hasee", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Terrans", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Sager", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("MACHENIKE", StringComparison.OrdinalIgnoreCase) ||
+                    sysVendor.Contains("Thunderobot", StringComparison.OrdinalIgnoreCase) ||
+                    (string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) &&
+                     (prod.StartsWith("P7", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("P8", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("P6", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("PB", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("NH", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("NP", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("PD", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("NV", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("X17", StringComparison.OrdinalIgnoreCase) ||
+                      prod.StartsWith("X37", StringComparison.OrdinalIgnoreCase)));
             }
         }
         catch
@@ -176,58 +188,15 @@ public sealed class KeyboardLightingService : IDisposable
     {
         if (_wmiCircuitOpen) return;
 
-        // Time-boxed execution: if WmiPrvSE CLEVO_GET is stalled (>900ms), trip circuit breaker so worker never blocks
         var task = Task.Run(() =>
         {
-            lock (EcBusSync.Gate)
-            {
-                try
-                {
-                    _clevoInstance ??= TryAcquireClevoInstance();
-                    if (_clevoInstance is null) return;
-
-                    using ManagementBaseObject inParams = _clevoInstance.GetMethodParameters("SetKBLED");
-                    inParams["Data"] = code;
-                    _clevoInstance.InvokeMethod("SetKBLED", inParams, null);
-                }
-                catch
-                {
-                    try { _clevoInstance?.Dispose(); } catch { }
-                    _clevoInstance = null;
-                }
-            }
+            _ = ClevoKernelWmiClient.Shared.TrySetUInt32(ClevoKernelWmiClient.MethodSetKbLed, "SetKBLED", code, out _);
         });
 
-        if (!task.Wait(900))
+        if (!task.Wait(1500))
         {
             _wmiCircuitOpen = true;
         }
-    }
-
-    private static ManagementObject? TryAcquireClevoInstance()
-    {
-        try
-        {
-            var opts = new System.Management.EnumerationOptions
-            {
-                Timeout = TimeSpan.FromMilliseconds(1200),
-                ReturnImmediately = false
-            };
-            using var searcher = new ManagementObjectSearcher(
-                new ManagementScope(@"root\WMI"),
-                new ObjectQuery("SELECT * FROM CLEVO_GET"),
-                opts);
-
-            foreach (ManagementObject inst in searcher.Get())
-            {
-                return inst;
-            }
-        }
-        catch
-        {
-            // Non-elevated or non-Clevo machine
-        }
-        return null;
     }
 
     private static double GetIdleSeconds()
@@ -263,10 +232,5 @@ public sealed class KeyboardLightingService : IDisposable
 
     public void Dispose()
     {
-        lock (EcBusSync.Gate)
-        {
-            try { _clevoInstance?.Dispose(); } catch { }
-            _clevoInstance = null;
-        }
     }
 }
