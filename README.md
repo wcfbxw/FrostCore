@@ -79,10 +79,11 @@
 
 ## 🚀 快速开始
 
-### 方式一：下载免安装便携版（推荐）
-1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载最新 `FrostCore-v1.0.6-win-x64.zip` 并解压到任意英文或常规目录。
-2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0) 与 Windows 10/11 自带的 **Microsoft Edge WebView2 Runtime**。
-3. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
+### 方式一：下载免安装便携版（推荐 · 提供双版本按需选择）
+1. 前往 **[GitHub Releases](https://github.com/wcfbxw/FrostCore/releases)** 下载对应压缩包并解压到任意目录：
+   * 🟢 **`FrostCore-v1.0.6-win-x64-Full.zip`（免环境完整版 · 约 72 MB，首次使用 / 纯净系统推荐）**：已内置完整 `.NET 8` 运行时与签名驱动，**无需安装 `.NET` 环境**，解压直接打开；
+   * ⚡ **`FrostCore-v1.0.6-win-x64-Lite.zip`（轻量更新版 · 约 5.7 MB，老用户升级推荐）**：需系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)。
+2. 双击运行 **`启动冰核 FrostCore.cmd`** 或 **`FrostCore.exe`**（首次连接底层硬件守护进程时会请求一次管理员权限授权；开启“开机自启”后日常开机全程免 UAC 弹窗）。
 
 ### 方式二：从源码编译
 环境要求：**Windows 10/11 (x64)** + **[.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)**
