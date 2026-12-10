@@ -96,10 +96,10 @@ public sealed class KeyboardLightingService : IDisposable
 
         if (string.Equals(cfg.LightingMode, "thermal", StringComparison.OrdinalIgnoreCase))
         {
-            // Quantize & throttle thermal LED writes (>=2.5C change and >=3.0s interval) to prevent EC bus saturation
+            // Quantize & throttle thermal LED writes (>=3.0C change and >=4.5s interval) to minimize EC traffic
             DateTime now = DateTime.UtcNow;
-            if (Math.Abs(hotspotTempC - _lastThermalTempC) < 2.5 ||
-                (now - _lastThermalWriteUtc).TotalSeconds < 3.0)
+            if (Math.Abs(hotspotTempC - _lastThermalTempC) < 3.0 ||
+                (now - _lastThermalWriteUtc).TotalSeconds < 4.5)
             {
                 return;
             }
